@@ -42,7 +42,10 @@ export default function App({ initial = EMPTY }) {
   const [localError, setLocalError] = useState("");
   const [jobId, setJobId] = useState(null);
   const [finished, setFinished] = useState(false);
-  const [cloud, setCloud] = useState(true);
+  const [service, setService] = useState("cloudflare");
+  const cloud = service !== "local";
+  const [account, setAccount] = useState("");
+  const [freePlan, setFreePlan] = useState(false);
   const [correction, setCorrection] = useState("");
   const [keyInput, setKeyInput] = useState("");
   function resetMaster() {
@@ -75,19 +78,43 @@ export default function App({ initial = EMPTY }) {
       setWorking(false);
     }
   }
+  async function chooseExample() {
+    setWorking(true);
+    try {
+      const item = await bridge.importPetSheet({demo:"yorkie"});
+      const src = await bridge.asset(item.id);
+      const bytes = Uint8Array.from(atob(src.split(",")[1]), c => c.charCodeAt(0));
+      await refresh();
+      resetMaster();
+      setPhoto({ file: new File([bytes],"yorkie.png",{type:"image/png"}), src, demo:true });
+    } catch (e) { setLocalError(e.message); }
+    finally { setWorking(false); }
+  }
   async function makePet(animate, approved = master, correct = false) {
     const online = animate || correct ? approved.source === "generated" : cloud;
     const target = animate ? "승인한 기준 그림과 이름으로 동작 시트 생성"
       : correct ? "기준 그림과 이름, 수정 요청으로 외형 수정"
       : "원본 사진과 이름, 특징으로 기준 그림 생성";
     if (working) return;
-    if (online && !window.confirm(target + "\n\nOpenAI로 전송하며 고품질 이미지 1회 비용이 발생합니다. 취소해도 처리된 요청은 청구될 수 있습니다. 계속할까요?")) return;
+    const cf = online && service === "cloudflare";
+    if (online && (animate || correct) && (approved.provider === "cloudflare") !== cf) {
+      setError("기준 그림을 만든 서비스를 위에서 선택해주세요.");
+      return;
+    }
+    if (cf && (!freePlan || !account.trim() || !keyInput.trim())) {
+      setError("Cloudflare 설정과 Workers Free 여부를 확인해주세요.");
+      return;
+    }
+    if (cf && !window.confirm(target + "\nCloudflare에 전송합니다. " +
+        (animate ? "최대 16회 요청하며 앱의 일일 한도에서 16회를 예약해요." : "1회 요청해요.") +
+        " Workers Free 계정에서만 진행해주세요.")) return;
+    if (online && !cf && !window.confirm(target + "\n\nOpenAI로 전송하며 고품질 이미지 1회 비용이 발생합니다. 취소해도 처리된 요청은 청구될 수 있습니다. 계속할까요?")) return;
     setWorking(true);
     setLocalError("");
     setError("");
     setProgress(online ? "클라우드 생성을 준비하고 있어요." : "이 PC의 생성 도구를 확인하고 있어요.");
     try {
-      if (online && !data.hasKey) {
+      if (online && !cf && !data.hasKey) {
         if (!keyInput.trim()) throw Error("위의 클라우드 설정에 API 키를 입력해주세요.");
         if (keyInput.trim().length < 12) throw Error("API 키를 확인해주세요.");
       } else if (!online) {
@@ -105,10 +132,10 @@ export default function App({ initial = EMPTY }) {
           id = saved.id;
           setPhoto({ ...photo, id });
         }
-        request = { phase: "portrait", photoIds: [id], name: name.trim(), features, style: "storybook" };
+        request = { phase: "portrait", photoIds: [id], name: photo.demo ? "요크셔테리어" : name.trim(), features: photo.demo ? "" : features, style: "storybook" };
       }
       let job = online
-        ? await bridge.start({ ...request, consent: true, sessionKey: data.hasKey ? undefined : keyInput.trim() })
+        ? await bridge.start({ ...request, consent: true, ...(cf ? {provider:"cloudflare",cloudflare:{account:account.trim(),token:keyInput.trim(),freePlan}} : {provider:"openai",sessionKey: data.hasKey ? undefined : keyInput.trim()}) })
         : await bridge.startLocal(request);
       setJobId(job.id);
       while (job?.status === "running") {
@@ -128,7 +155,7 @@ export default function App({ initial = EMPTY }) {
         setPage("studio");
         requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ block: "center" }));
       } else {
-        setMaster({ id: item.id, source: item.source, src: await bridge.asset(item.id) });
+        setMaster({ id: item.id, source: item.source, provider: item.provider, src: await bridge.asset(item.id) });
         setCorrection("");
         setSelected(item.id);
       }
@@ -486,13 +513,27 @@ export default function App({ initial = EMPTY }) {
               <h2>사진 한 장으로 시작</h2>
               <p>얼굴과 몸이 잘 보이는 사진을 골라주세요. 기준 그림을 확인한 뒤 동작을 만들어요.</p>
               <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
-                {[true,false].map(value => <button key={String(value)} aria-pressed={cloud === value}
-                  className={cloud === value ? "primary" : "outline-button"} disabled={working}
-                  onClick={() => { if (cloud !== value) { setCloud(value); setKeyInput(""); resetMaster(); } }}>
-                  {value ? "클라우드 · 유료" : "이 PC에서 생성"}
+                {["cloudflare","openai","local"].map(value => <button key={String(value)} aria-pressed={service === value}
+                  className={service === value ? "primary" : "outline-button"} disabled={working}
+                  onClick={() => { if (service !== value) { setService(value); setFreePlan(false); setKeyInput(""); resetMaster(); } }}>
+                  {value === "cloudflare" ? "Cloudflare · 무료 한도" : value === "openai" ? "클라우드 · 유료" : "이 PC에서 생성"}
                 </button>)}
               </div>
-              {cloud ? <>
+              {service === "cloudflare" ? <>
+                <p>기준 그림은 Klein 9B로, 동작은 Klein 4B로 만들어요. 무료 잔량은 자동 확인되지 않아요. 유료 계정은 사용하지 마세요.</p>
+                <label>Cloudflare 계정 ID
+                  <input autoComplete="off" value={account} maxLength={32} disabled={working}
+                    onChange={e => { setAccount(e.target.value); setFreePlan(false); }} />
+                </label>
+                <label>Workers AI 토큰 · 이 창에서만 사용
+                  <input type="password" autoComplete="off" value={keyInput} maxLength={512} disabled={working}
+                    onChange={e => { setKeyInput(e.target.value); setFreePlan(false); }} />
+                </label>
+                <p><label><input type="checkbox" checked={freePlan} disabled={working}
+                  onChange={e => setFreePlan(e.target.checked)} /> Workers Free 계정임을 확인했습니다.</label></p>
+                <button disabled={working} onClick={chooseExample}>요크셔테리어 예제로 시작</button>
+                <p className="hint">예제는 보관함에 추가돼요. 생성 시 예제 그림과 품종명만 사용해요.</p>
+              </> : cloud ? <>
                 <p className="hint">OpenAI · {data.model || "이미지 생성"} · 고품질 1024×1024</p>
                 <p>기준 그림과 동작 시트를 각각 한 번씩 요청해요. 수정과 재시도는 별도 과금되며, 전송 전에 매번 확인해요. ChatGPT 구독료와 별도로 청구돼요.</p>
                 {data.hasKey ? <p className="hint">API 키 연결됨</p> :
@@ -514,11 +555,11 @@ export default function App({ initial = EMPTY }) {
               {master && cloud && !finished && <label>수정할 부분
                 <input disabled={working} value={correction} maxLength={1000}
                   placeholder="예: 왼쪽 귀의 흰 점을 조금 작게" onChange={e => setCorrection(e.target.value)} />
-                <button disabled={working || !correction.trim()} onClick={() => makePet(false, master, true)}>기준 그림 수정 · 유료</button>
+                <button disabled={working || !correction.trim()} onClick={() => makePet(false, master, true)}>기준 그림 수정{service === "openai" ? " · 유료" : " · 1회"}</button>
               </label>}
               {photo && !finished && <div style={{display:"flex",flexWrap:"wrap",gap:10,marginTop:14}}>
                 {master && <button className="primary" disabled={working} onClick={() => makePet(true)}>이 모습으로 동작 만들기</button>}
-                <button className={master ? "outline-button" : "primary"} disabled={working || !name.trim() || (cloud && !data.hasKey && !keyInput.trim())} onClick={() => makePet(false)}>
+                <button className={master ? "outline-button" : "primary"} disabled={working || (!photo.demo && !name.trim()) || (service === "cloudflare" ? !freePlan || !account.trim() || !keyInput.trim() : cloud && !data.hasKey && !keyInput.trim())} onClick={() => makePet(false)}>
                   {master ? "다시 그리기" : "기준 그림 만들기"}
                 </button>
               </div>}
@@ -879,7 +920,7 @@ export default function App({ initial = EMPTY }) {
                 <div className="canvas-actions">
                   {artwork?.portrait && (
                     <button className="primary" disabled={working} onClick={() => makePet(true, artwork)}>
-                      이 기준 그림으로 동작 만들기{artwork.source === "generated" ? " · 클라우드 유료" : " · 이 PC"}
+                      이 기준 그림으로 동작 만들기{artwork.provider === "cloudflare" ? " · Cloudflare" : artwork.source === "generated" ? " · 클라우드 유료" : " · 이 PC"}
                     </button>
                   )}
                   {artwork?.hasMotion && (

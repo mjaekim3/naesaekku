@@ -274,47 +274,8 @@ export class LocalAI {
       ? uploaded.subfolder + "/" + uploaded.name
       : uploaded.name;
     if (motion) {
-      const poses = companion ? [...POSES.slice(0, 12),
-        "sitting three-quarter view greeting, both front paws planted, tail left",
-        "same greeting, same paws and face, tail slightly right, cats slow blink",
-        "suspended upright facing front, forepaws hanging at waist, hind paws lower, full tail visible, no hands",
-        "landing on all four paws in three-quarter view, knees flexed",
-      ] : POSES;
-      const frames = [];
-      for (let i = 0; i < poses.length; i++) {
-        signal?.throwIfAborted();
-        const posePrompt =
-          "Draw exactly ONE full-body sprite of the SAME pet character in the reference. Preserve its exact forehead markings, coat, face, ears, palette and character design. " +
-          poses[i] +
-          ". Keep the entire animal centered with 15 percent clear padding. Same camera scale in every pose. Only one animal. No sheet, no panels, no labels.";
-        const frame = await this.generate(image, posePrompt, signal, 314159);
-        frames.push({
-          input: await sharp(frame.buffer)
-            .resize(216, 216, {
-              fit: "contain",
-              background: "#00000000",
-              kernel: "nearest",
-            })
-            .png()
-            .toBuffer(),
-          left: (i % 4) * 256 + 20,
-          top: Math.floor(i / 4) * 256 + 20,
-        });
-        onProgress(i + 1);
-      }
-      return {
-        buffer: await sharp({
-          create: {
-            width: 1024,
-            height: 1024,
-            channels: 4,
-            background: "#00000000",
-          },
-        })
-          .composite(frames)
-          .png()
-          .toBuffer(),
-      };
+      return renderPoses(companion, signal, onProgress,
+        pose => this.generate(image, pose, signal, 314159));
     }
     return this.generate(image, prompt, signal);
   }
@@ -376,4 +337,48 @@ export class LocalAI {
       throw error;
     }
   }
+}
+
+export async function renderPoses(companion, signal, onProgress, generate) {
+  const poses = companion ? [...POSES.slice(0, 12),
+    "sitting three-quarter view greeting, both front paws planted, tail left",
+    "same greeting, same paws and face, tail slightly right, cats slow blink",
+    "suspended upright facing front, forepaws hanging at waist, hind paws lower, full tail visible, no hands",
+    "landing on all four paws in three-quarter view, knees flexed",
+  ] : POSES;
+  const frames = [];
+  for (let i = 0; i < poses.length; i++) {
+    signal?.throwIfAborted();
+    const posePrompt =
+      "Draw exactly ONE full-body sprite of the SAME pet character in the reference. Preserve its exact forehead markings, coat, face, ears, palette and character design. " +
+      poses[i] +
+      ". Keep the entire animal centered with 15 percent clear padding. Same camera scale in every pose. Only one animal. No sheet, no panels, no labels.";
+    const frame = await generate(posePrompt);
+    frames.push({
+      input: await sharp(frame.buffer)
+        .resize(216, 216, {
+          fit: "contain",
+          background: "#00000000",
+          kernel: "nearest",
+        })
+        .png()
+        .toBuffer(),
+      left: (i % 4) * 256 + 20,
+      top: Math.floor(i / 4) * 256 + 20,
+    });
+    onProgress(i + 1);
+  }
+  return {
+    buffer: await sharp({
+      create: {
+        width: 1024,
+        height: 1024,
+        channels: 4,
+        background: "#00000000",
+      },
+    })
+      .composite(frames)
+      .png()
+      .toBuffer(),
+  };
 }
