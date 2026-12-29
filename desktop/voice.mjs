@@ -2,8 +2,9 @@ import { readFile, writeFile, rename, access, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { DEFAULT_VOICE_COMMANDS, validateCommands, VoiceCommandGate } from "../core/voice-commands.mjs";
+import { DEFAULT_VOICE_COMMANDS, validateCommands, VoiceCommandGate, normalizePhrase } from "../core/voice-commands.mjs";
 import { DEFAULT_MIC_SENSITIVITY, normalizeSensitivity } from "../core/voice-input.mjs";
+import { createSpeakerService } from "./speaker-service.mjs";
 import { MODEL_FILE } from "./voice-model.mjs";
 
 export const VOICE_PAGE = "app://voice/voice.html";
@@ -16,6 +17,7 @@ export function isVoicePermission({ enabled, trusted, permission, mediaTypes }) 
 
 export async function createVoice({ electron, dir, root, onAction, onChanged }) {
   const { BrowserWindow, ipcMain, session, dialog } = electron;
+  const speaker=await createSpeakerService({dir,safeStorage:electron.safeStorage});
   const settingsPath = join(dir, "voice-commands.json");
   const modelPath = join(dir, MODEL_FILE);
   const preferencesPath = join(dir, "voice-preferences.json");
@@ -59,13 +61,14 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
 
   function stop() {
     generation++;
+    speaker.cancel();
     probing = false;
     gate.setEnabled(false);
     if (win && !win.isDestroyed()) win.webContents.send("voice:stop");
     onChanged();
   }
   async function status() {
-    return { commands: gate.commands, modelReady: await modelReady(), enabled: enabled(), installing, sensitivity };
+    return { commands: gate.commands, modelReady: await modelReady(), enabled: enabled(), installing, sensitivity, speaker:await speaker.summary() };
   }
   async function install(zip) {
     if (closing || installing || enabled()) throw Error("마이크를 먼저 끄고 다시 시도해 주세요.");
@@ -125,6 +128,36 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     await operation;
     return sensitivity;
   });
+  handler("speaker-install", async () => {
+    if(enabled())throw Error("마이크를 먼저 꺼 주세요.");
+    await speaker.install();return status();
+  });
+  handler("speaker-import", async () => {
+    if(enabled())throw Error("마이크를 먼저 꺼 주세요.");
+    const result=await dialog.showOpenDialog(win,{title:"화자 인증 ONNX 모델 선택",properties:["openFile"],filters:[{name:"ONNX",extensions:["onnx"]}]});
+    if(!result.canceled)await speaker.install(result.filePaths[0]);
+    return status();
+  });
+  handler("speaker-enabled", async value => {
+    if(enabled())throw Error("마이크를 먼저 꺼 주세요.");
+    await speaker.setEnabled(value);return status();
+  });
+  handler("speaker-threshold", async value => {await speaker.setThreshold(value);return status();});
+  handler("speaker-delete", async id => {
+    if(enabled())throw Error("마이크를 먼저 꺼 주세요.");
+    await speaker.remove(id);return status();
+  });
+  handler("speaker-enroll", async name => {
+    if(closing||disabled||installing||enabled())throw Error("마이크를 먼저 꺼 주세요.");
+    const token=generation;
+    await speaker.startEnrollment(name);
+    if(token!==generation||disabled||closing){speaker.cancel();throw Error("등록이 취소됐어요.");}
+    gate.setEnabled(false);probing=true;onChanged();return status();
+  });
+  handler("speaker-sample", async audio => {
+    if(!probing)throw Error("등록 모드가 아니에요.");
+    return speaker.addSample(audio);
+  });
   handler("enable", async () => {
     const token = generation;
     if (disabled || installing || !(await modelReady())) throw Error("모델을 먼저 설치해 주세요.");
@@ -143,10 +176,19 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
   });
   handler("disable", () => { stop(); return status(); });
   handler("hide", () => { if (gate.enabled) win.hide(); });
-  handler("transcript", (value) => {
-    const action = gate.accept(value);
-    if (action) onAction(action);
-    return action;
+  handler("transcript", async value => {
+    const text=typeof value==="string"?value:value?.text;
+    if(!gate.enabled||typeof text!=="string"||text.length>240||!gate.lookup.has(normalizePhrase(text)))return null;
+    const token=generation;
+    let authorized;
+    if(speaker.required()){
+      authorized=await speaker.verify(value?.audio);
+      if(!authorized.allowed||token!==generation||!gate.enabled)return {action:null,reason:authorized.reason||"보호자 목소리를 확인하지 못했어요."};
+    }
+    if(token!==generation)return null;
+    const action=gate.accept(text);
+    if(action)onAction(action);
+    return authorized?{action,name:authorized.name}:action;
   });
   handler("test-action", (action) => {
     // Explicit click on one of the user's saved actions, not a microphone event.
@@ -175,6 +217,6 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     open, stop, enabled, modelPath,
     suspend: () => { disabled = true; stop(); },
     resume: () => { disabled = false; },
-    close: () => { closing = true; stop(); installWorker?.terminate(); if (win && !win.isDestroyed()) win.destroy(); },
+    close: () => { closing = true; stop(); speaker.close(); installWorker?.terminate(); if (win && !win.isDestroyed()) win.destroy(); },
   };
 }

@@ -27,6 +27,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "sharp": "0.35.4",
+    "sherpa-onnx-node": "2.0.4",
     "vosk-browser": "0.0.8"
   },
   "devDependencies": {
@@ -72,6 +73,9 @@
       "deleteAppDataOnUninstall": false,
       "artifactName": "내새꾸-내곁에-Setup-${version}.${ext}",
       "uninstallDisplayName": "내새꾸, 내곁에"
-    }
+    },
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-*/**"
+    ]
   }
 }

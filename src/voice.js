@@ -1,4 +1,5 @@
 import "./voice.css";
+import { VoiceAudioTimeline, ENROLLMENT_SECONDS, ENROLLMENT_CLIPS, DEFAULT_SPEAKER_THRESHOLD } from "../core/speaker.mjs";
 import { DEFAULT_MIC_SENSITIVITY, normalizeSensitivity, thresholdDb, VoiceInputGate } from "../core/voice-input.mjs";
 import { DEFAULT_VOICE_COMMANDS, VOICE_ACTIONS, buildCommandGrammar, isConfidentCommand } from "../core/voice-commands.mjs";
 
@@ -21,8 +22,19 @@ root.innerHTML = `
       </div>
       <div id="live" hidden><div class="heading"><label for="level">마이크 입력</label><span id="gate-state">대기 중</span></div><meter id="level" min="-60" max="0" value="-60" optimum="0"></meter><p id="input-db" class="small"></p><p id="heard" class="small"></p></div>
       <button id="hide" hidden>창 숨기고 계속 듣기</button>
-      <p class="small">음성은 PC에서만 처리되며 녹음·저장·외부 전송하지 않아요. 모델 설치 후 인터넷 연결이 필요 없어요. 창을 닫거나 화면을 잠그면 마이크가 꺼져요.</p>
+      <p class="small">음성은 PC에서만 처리되며 원본 녹음·외부 전송하지 않아요. 모델 설치 후 인터넷 연결이 필요 없어요. 창을 닫거나 화면을 잠그면 마이크가 꺼져요.</p>
       <p id="feedback" role="status" aria-live="polite"></p>
+    </section>
+    <section class="panel">
+      <div class="heading"><h2>보호자 목소리 인증</h2><button id="speaker-toggle" disabled>OFF</button></div>
+      <p id="speaker-status" class="small">보호자 설정 확인 중…</p>
+      <div class="actions"><button id="speaker-install">무료 인증 모델 설치 (40MB)</button><button id="speaker-import">모델 파일 가져오기</button></div>
+      <div id="speaker-profiles"></div>
+      <div id="enroll-controls" class="actions"><input id="owner-name" maxlength="32" placeholder="보호자 이름" aria-label="보호자 이름"><button id="enroll">목소리 등록</button></div>
+      <p class="small" id="enroll-info">등록은 조용한 곳에서 본인 또는 동의한 보호자의 목소리로 진행해 주세요. 암호화된 특징값만 저장합니다.</p>
+      <progress id="enroll-progress" max="100" value="0" hidden></progress>
+      <div id="speaker-slider"><div class="heading"><label for="speaker-threshold">목소리 일치 기준</label><span id="speaker-threshold-value">55%</span></div><input type="range" id="speaker-threshold" min="40" max="80" step="5" value="55"><div class="heading small"><span>허용 범위 넓음</span><span>엄격</span></div></div>
+      <p class="small">인증을 켜면 등록된 보호자의 명령만 실행합니다. 짧은 음성, 비슷한 목소리 또는 녹음은 정확히 구별하지 못할 수 있어요.</p>
     </section>
     <section class="panel">
       <h2>내 명령어</h2><p class="small">말과 동작을 연결해 주세요. 등록한 명령어 중심으로 듣고, 확신도가 낮은 음성은 무시합니다.</p>
@@ -35,6 +47,66 @@ const $ = id => document.getElementById(id);
 let rows = [], modelReady = false, busy = false, active = false, starting = false, dirty = false, probing = false;
 let epoch = 0, model, recognizer, stream, context, source, processor, muted, pendingModel, cancelLoad, inputGate;
 let sensitivity=DEFAULT_MIC_SENSITIVITY;
+let speakerState={enabled:false,threshold:DEFAULT_SPEAKER_THRESHOLD,profiles:[],modelReady:false,available:false};
+let enrolling=null,timeline=null;
+function renderSpeaker(){
+  const v=speakerState;
+  $("speaker-toggle").textContent=v.enabled?"ON":"OFF";
+  $("speaker-toggle").classList.toggle("speaker-on",v.enabled);
+  $("speaker-toggle").disabled=busy||active||starting||v.locked||!v.available||(!v.enabled&&(!v.modelReady||!v.profiles.length));
+  $("speaker-status").textContent=v.locked?"저장된 특징값을 열 수 없어요. 인증 명령은 차단됩니다.":!v.available?"PC의 데이터 암호화 기능을 사용할 수 없어요.":v.modelReady?(v.enabled?"등록된 목소리만 반응":"인증 OFF · 모든 목소리 허용"):"최초 1회 무료 인증 모델 설치가 필요해요.";
+  $("speaker-install").hidden=v.modelReady||!v.available;
+  $("speaker-import").hidden=v.modelReady||!v.available;
+  $("speaker-install").disabled=$("speaker-import").disabled=busy||active||starting;
+  $("owner-name").disabled=busy||active||starting||!v.modelReady||v.locked||!v.available;
+  $("enroll").disabled=busy||starting||(!enrolling&&(active||!v.modelReady||!v.available||v.locked||v.profiles.length>=8));
+  $("enroll").textContent=enrolling?"등록 취소":"목소리 등록";
+  $("speaker-threshold").disabled=busy||starting||!!enrolling||!v.available||v.locked;
+  $("speaker-threshold").value=Math.round(v.threshold*100);
+  $("speaker-threshold-value").textContent=Math.round(v.threshold*100)+"%";
+  $("speaker-profiles").replaceChildren();
+  for(const profile of v.profiles){
+    const row=document.createElement("div");row.className="owner-row";
+    const name=document.createElement("span");name.textContent=profile.name;
+    const del=document.createElement("button");del.textContent="삭제";del.disabled=busy||active||starting||v.locked;
+    del.onclick=()=>{if(confirm(profile.name+"의 목소리 특징값을 삭제할까요?"))speakerOperation(()=>api.speakerDelete(profile.id));};
+    row.append(name,del);$("speaker-profiles").append(row);
+  }
+}
+function speakerUpdate(value){if(value)speakerState=value;renderSpeaker();}
+async function speakerOperation(fn){
+  busy=true;controls();
+  try{const result=await fn();speakerUpdate(result.speaker);feedback("보호자 설정을 업데이트했어요.");}
+  catch(e){feedback("보호자 설정 오류: "+String(e.message||e).slice(0,240));}
+  finally{busy=false;controls();}
+}
+function collectEnrollment(samples,token){
+  const session=enrolling;if(!session||session.sending)return;
+  session.parts.push(Float32Array.from(samples));session.size+=samples.length;
+  const target=16000*ENROLLMENT_SECONDS;
+  $("enroll-progress").value=Math.min(100,100*(session.count+session.size/target)/ENROLLMENT_CLIPS);
+  if(session.size<target)return;
+  const audio=new Float32Array(target);let offset=0;
+  for(const part of session.parts){const n=Math.min(part.length,target-offset);if(n>0)audio.set(part.subarray(0,n),offset);offset+=n;if(offset>=target)break;}
+  session.size=0;session.parts=[];session.sending=true;
+  $("enroll-info").textContent="목소리 특징을 분석하는 중…";
+  api.speakerSample(audio).then(async result=>{
+    if(epoch!==token||enrolling!==session)return;
+    session.count=result.count;
+    if(result.complete){
+      speakerUpdate(result.settings);await stop("보호자 목소리를 등록했어요. 원하는 경우 인증을 켜 주세요.");
+      $("enroll-info").textContent="등록 완료. 보호자 목소리 인증을 켤 수 있어요.";
+    }else{
+      session.sending=false;
+      $("enroll-info").textContent="등록 "+session.count+"/"+ENROLLMENT_CLIPS+" 완료 · 계속 다른 문장을 자연스럽게 말해 주세요.";
+    }
+  }).catch(error=>{
+    if(epoch!==token||enrolling!==session)return;
+    session.sending=false;
+    $("enroll-info").textContent="다시 시도: "+String(error.message||error).slice(0,180)+" · 6초 동안 말해 주세요.";
+  });
+}
+
 function showSensitivity(value) {
   sensitivity=normalizeSensitivity(value);
   $("sensitivity").value=sensitivity;
@@ -61,6 +133,7 @@ function controls() {
   $("add").disabled = busy || active || starting || rows.length >= 30;
   $("save").disabled = busy || active || starting || !dirty;
   $("commands").querySelectorAll("input,select,button").forEach(el => { el.disabled = busy || active || starting; });
+  renderSpeaker();
 }
 function renderRows() {
   $("commands").replaceChildren();
@@ -81,10 +154,12 @@ function renderRows() {
   controls();
 }
 function update(state) {
-  rows = state.commands.map(row => ({...row})); modelReady = state.modelReady; dirty=false; showSensitivity(state.sensitivity); renderRows();
+  rows = state.commands.map(row => ({...row})); modelReady = state.modelReady; dirty=false; showSensitivity(state.sensitivity); speakerUpdate(state.speaker); renderRows();
 }
 async function release() {
   epoch++; active=false; starting=false; probing=false;
+  enrolling=null;timeline?.clear();timeline=null; $("enroll-progress").hidden=true;
+  $("enroll-info").textContent="조용한 곳에서 30초 이상 자연스럽게 말해 주세요. 원본 음성은 저장하지 않아요.";
   $("level").value=-60; $("heard").textContent=""; $("input-db").textContent=""; $("gate-state").textContent="대기 중"; inputGate=null;
   cancelLoad?.(); cancelLoad=null;
   if (processor) { processor.onaudioprocess=null; processor.disconnect(); }
@@ -100,13 +175,15 @@ async function stop(message = "마이크가 꺼졌어요.") {
   await release(); feedback(message);
   try { await api?.disable(); } catch {}
 }
-async function start(probeOnly = false) {
+async function start(probeOnly = false, enrollName = null) {
   if (active || starting || busy || (!probeOnly && (dirty || !modelReady))) return;
   starting=true; probing=probeOnly; const token=++epoch;
+  if(enrollName){enrolling={parts:[],size:0,count:0,sending:false};$("enroll-progress").value=0;$("enroll-progress").hidden=false;}
   let stage="마이크 사용 권한";
   controls(); feedback("마이크 사용 준비 중…");
   try {
-    await (probeOnly ? api.probe() : api.enable());
+    const state=await (enrollName?api.speakerEnroll(enrollName):probeOnly ? api.probe() : api.enable());
+    if(epoch===token)speakerUpdate(state.speaker);
     if (epoch !== token) return;
     if (!probeOnly) {
       stage="음성 인식 엔진";
@@ -141,6 +218,7 @@ async function start(probeOnly = false) {
     if (epoch !== token) return;
     if (!probeOnly) {
       stage="한국어 인식기";
+      if(speakerState.enabled)timeline=new VoiceAudioTimeline(context.sampleRate);
       recognizer=new model.KaldiRecognizer(context.sampleRate, buildCommandGrammar(rows));
       recognizer.setWords(true);
       recognizer.on("result", async event => {
@@ -149,7 +227,13 @@ async function start(probeOnly = false) {
         if (!text.trim()) return;
         $("heard").textContent="인식: "+text;
         if (!isConfidentCommand(event.result)) { feedback("확실히 알아듣지 못했어요. 다시 말해 주세요."); return; }
-        try { const action=await api.transcript(text); if (epoch === token && active) feedback(action ? "명령을 알아들었어요! · " + VOICE_ACTIONS[action] : "등록된 문장으로 말해 보세요."); } catch {}
+        try {
+          const audio=speakerState.enabled?timeline?.slice(event.result.result):null;
+          if(speakerState.enabled&&!audio){feedback("목소리 인증에는 충분한 길이의 음성이 필요해요. 조금 천천히 말해 주세요.");return;}
+          const result=await api.transcript(speakerState.enabled?{text,audio}:text);
+          const action=typeof result==="string"?result:result?.action;
+          if (epoch === token && active) feedback(action ? (result?.name?result.name+"님의 명령 · ":"명령을 알아들었어요! · ")+VOICE_ACTIONS[action] : result?.reason||"등록된 문장으로 말해 보세요.");
+        } catch { if(epoch===token)feedback("음성 명령 확인 중 오류가 발생했어요."); }
       });
       recognizer.on("error", event => { if (epoch === token) stop("한국어 인식 오류: "+(event.error || "알 수 없는 오류")); });
     }
@@ -166,12 +250,14 @@ async function start(probeOnly = false) {
         $("level").value=Math.max(-60,input.db);
         $("input-db").textContent="현재 "+Math.round(input.db)+" dBFS / 기준 "+Math.round(input.threshold)+" dBFS";
         $("gate-state").textContent=input.above?"감지 중":input.open?"입력 유지":"주변 소리 차단";
-        if (!probeOnly) recognizer.acceptWaveformFloat(input.samples,context.sampleRate);
+        if(enrolling)collectEnrollment(input.samples,token);
+        if (!probeOnly) {timeline?.push(input.samples);recognizer.acceptWaveformFloat(input.samples,context.sampleRate);}
       } catch (error) { stop("오디오 입력 오류: "+(error.message || error)); }
     };
     source.connect(processor); processor.connect(muted); muted.connect(context.destination);
     active=true; starting=false; controls();
-    feedback(probeOnly ? "말해 보세요. 입력 막대가 움직이면 마이크가 연결된 거예요. 테스트 중에는 명령을 실행하지 않아요." : "듣고 있어요. “산책 갈까?”라고 말해 보세요.");
+    if(enrollName){$("enroll-info").textContent="등록 중 0/5 · 약 30초 동안 자연스럽게 여러 문장을 말해 주세요.";feedback("등록 중에는 명령을 실행하지 않아요.");}
+    else feedback(probeOnly ? "말해 보세요. 입력 막대가 움직이면 마이크가 연결된 거예요. 테스트 중에는 명령을 실행하지 않아요." : "듣고 있어요. “산책 갈까?”라고 말해 보세요.");
   } catch (error) {
     if (epoch === token) await stop(stage+" 실패: "+(error?.name === "NotAllowedError" ? "Windows 마이크 권한을 확인해 주세요." : String(error?.message || error).slice(0,300)));
   }
@@ -182,6 +268,12 @@ async function install(imported) {
   catch (error) { feedback("모델 설치 실패: " + error.message); }
   finally { busy=false; controls(); }
 }
+$("speaker-install").onclick=()=>{feedback("화자 인증 모델을 다운로드하는 중이에요…");speakerOperation(()=>api.speakerInstall());};
+$("speaker-import").onclick=()=>speakerOperation(()=>api.speakerImport());
+$("speaker-toggle").onclick=()=>speakerOperation(()=>api.speakerEnabled(!speakerState.enabled));
+$("speaker-threshold").oninput=()=>{$("speaker-threshold-value").textContent=$("speaker-threshold").value+"%";};
+$("speaker-threshold").onchange=()=>speakerOperation(()=>api.speakerThreshold(Number($("speaker-threshold").value)/100));
+$("enroll").onclick=()=>{if(enrolling){stop();return;}const name=$("owner-name").value.trim();if(!name){feedback("보호자 이름을 입력해 주세요.");return;}if(confirm("본인 또는 동의한 보호자의 목소리 특징값을 암호화해 이 PC에 등록할까요?"))start(true,name);};
 $("sensitivity").oninput=()=>showSensitivity(Number($("sensitivity").value));
 $("sensitivity").onchange=async()=>{ try { await api?.saveSensitivity(sensitivity); } catch { feedback("마이크 감도를 저장하지 못했어요."); } };
 $("install").onclick=()=>install(false); $("import").onclick=()=>install(true);
