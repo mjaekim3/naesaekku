@@ -55,3 +55,31 @@ test("fixed-style greeting prompt and review labels agree without changing legac
   expect(cellNames("lift-v2").slice(12,14)).toEqual(["먹기 1", "먹기 2"]);
   expect(studio.chatPrompt({name:"초코", features:"", style:"cartoon", sheetFormat:"lift-v2"})).toContain("eating from small bowl");
 });
+
+test("one photo portrait precedes an approved companion sheet", () => {
+  const studio = new Studio({dir:"."});
+  const prompt = stage => studio.chatPrompt({name:"초코", features:"왼쪽 귀 흰 점", style:"cartoon", sheetFormat:"companion-v1", stage});
+  expect(prompt("portrait")).toContain("초코");
+  expect(prompt("portrait")).toContain("왼쪽 귀 흰 점");
+  expect(prompt("portrait")).not.toContain("4×4");
+  expect(prompt("approved")).toContain("approved drawing");
+  expect(prompt("approved")).toContain("왼쪽 귀 흰 점");
+  expect(prompt("approved").split("13:")[1]).toEqual(prompt().split("13:")[1]);
+  expect(prompt("direct")).toEqual(prompt());
+});
+
+test("Yorkie demo reopens without duplicating or overwriting pets", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "yorkie-"));
+  try {
+    const open = () => Studio.open({ dir, getKey: () => "" });
+    const studio = await open();
+    const pet = await studio.importPetSheet({demo:"yorkie"});
+    expect(pet.sheetFormat).toBe("companion-v1");
+    expect(await studio.petFrames(pet.id)).toHaveLength(20);
+    const reopened = await open();
+    expect((await reopened.importPetSheet({demo:"yorkie"})).id).toBe(pet.id);
+    expect((await reopened.state()).artworks).toHaveLength(1);
+  } finally {
+    await rm(dir, {recursive:true, force:true});
+  }
+});

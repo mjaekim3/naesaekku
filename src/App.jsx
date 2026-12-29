@@ -26,7 +26,7 @@ export default function App({ initial = EMPTY }) {
     [page, setPage] = useState("studio"),
     [selected, setSelected] = useState(initial.artworks[0]?.id || null);
   const [name, setName] = useState("너부리"),
-    [features, setFeatures] = useState("꼬리가 보노보노의 너부리 같음");
+    [features, setFeatures] = useState("");
   const style = "cartoon";
   const [toast, setToast] = useState(""),
     [error, setError] = useState(""),
@@ -45,13 +45,15 @@ export default function App({ initial = EMPTY }) {
   const originalSheet = useRef(null);
   const [sheetDraft, setSheetDraft] = useState(null);
   const [chatPrompt, setChatPrompt] = useState("");
-  async function copyPrompt() {
+  async function copyPrompt(stage) {
     setError("");
     try {
-      const request = { name: name.trim(), features, style, sheetFormat };
+      const request = { name: name.trim(), features, style, sheetFormat, stage };
       setChatPrompt(await bridge.chatPrompt(request));
       await bridge.copyChatPrompt(request);
       notify(
+        stage === "portrait" ? "기준 그림 요청을 복사했어요. ChatGPT에 사진 한 장과 함께 붙여넣으세요." :
+        stage === "approved" ? "동작 요청을 복사했어요. 기준 그림을 만든 대화에 붙여넣으세요." :
         "프롬프트를 복사했어요. ChatGPT에 우리 아이 사진과 너부리 그림체 참고 이미지를 함께 첨부해주세요.",
       );
     } catch (e) {
@@ -75,6 +77,21 @@ export default function App({ initial = EMPTY }) {
     } finally {
       setWorking(false);
       if (sheetFile.current) sheetFile.current.value = "";
+    }
+  }
+  async function showDogDemo() {
+    setWorking(true);
+    setError("");
+    try {
+      const pet = await bridge.importPetSheet({ demo: "yorkie" });
+      await refresh();
+      setSelected(pet.id);
+      setPixel(false);
+      requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ block: "center" }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setWorking(false);
     }
   }
   async function importSheet(file) {
@@ -129,7 +146,7 @@ export default function App({ initial = EMPTY }) {
           );
           if (saved) {
             setName(saved.name ?? "너부리");
-            setFeatures(saved.features ?? "꼬리가 보노보노의 너부리 같음");
+            setFeatures(saved.features ?? "");
           }
         } catch {}
         initialized.current = true;
@@ -335,6 +352,10 @@ export default function App({ initial = EMPTY }) {
             className="panel"
             style={{ margin: "0 0 24px", padding: 24 }}
           >
+            <button className="outline-button" disabled={working} onClick={showDogDemo}>
+              요크셔테리어 데모 만나기
+            </button>
+            <p className="hint">사진 없이 동작을 체험해 보세요. 처음 열면 기억 보관함에 저장돼요.</p>
             <h2>① 우리 아이 소개</h2>
             <label className="field-label" htmlFor="sheet-pet-name">
               아이의 이름
@@ -354,19 +375,19 @@ export default function App({ initial = EMPTY }) {
               value={features}
               maxLength={2000}
               onChange={(e) => setFeatures(e.target.value)}
-              placeholder="꼬리가 보노보노의 너부리 같음"
+              placeholder="선택 사항 · 예: 왼쪽 귀 끝에 흰 점"
             />
             <h2>② 너부리 그림체로 만들기</h2>
             <p className="hint">그림체는 기본 너부리처럼 따뜻한 2D 캐릭터로 통일해요. 우리 아이의 얼굴·귀·꼬리·무늬는 원본 사진 그대로 살려요.</p>
             <div role="img" aria-label="기본 너부리 그림체 참고" style={{width:150,height:200,backgroundImage:'url("./neoburie/neoburie-pixel-walk-v3.png")',backgroundSize:"1000% 100%",backgroundRepeat:"no-repeat"}} />
             <a className="outline-button" href="./neoburie/neoburie-pixel-walk-v3.png" download="너부리-그림체-참고.png">너부리 그림체 참고 이미지 저장</a>
-            <p className="hint">ChatGPT에 우리 아이 사진과 이 참고 이미지를 함께 첨부해주세요. 너부리는 그림체만 참고하며, 새 시트의 칸 배치는 프롬프트를 따라요.</p>
-            <h2>③ ChatGPT에서 동작 시트 만들기</h2>
-            <p>
-              프롬프트를 복사하고 ChatGPT를 연 뒤,{" "}
-              <strong>우리 아이 원본 사진을 직접 첨부</strong>하고 붙여넣어
-              주세요.
-            </p>
+            <p className="hint">너부리 그림은 선택 사항이에요. 그림체만 참고할 때 함께 첨부하세요.</p>
+            <h2>③ 기준 그림부터 확인하기</h2>
+            <p>ChatGPT에 얼굴과 몸이 잘 보이는 사진 한 장을 직접 첨부하고 기준 그림 요청을 붙여넣으세요.</p>
+            <button disabled={!name.trim() || working} onClick={() => copyPrompt("portrait")}>기준 그림 요청 복사</button>
+            <p>눈·귀·털 무늬와 꼬리를 비교하고 다른 곳은 수정을 요청하세요. 마음에 들면 같은 대화에 동작 요청을 붙여넣으세요.</p>
+            <button disabled={!name.trim() || working} onClick={() => copyPrompt("approved")}>이 그림으로 동작 요청 복사</button>
+            <p className="hint">기준 그림을 생략하려면 아래 ‘프롬프트 복사’를 눌러 원본 사진으로 바로 시트를 요청하세요.</p>
             <p className="hint">
               기본 동작은 걷기·대기/눈 깜빡임·수면·반겨주기예요. 드래그용 들기·착지까지 포함한 4×4 시트 한 장을 만들어요.
               사진은 자동 전송되지 않으며 ChatGPT 이용 한도가 적용돼요. 가능한
@@ -384,7 +405,7 @@ export default function App({ initial = EMPTY }) {
               <button
                 className="primary"
                 disabled={!name.trim() || working}
-                onClick={copyPrompt}
+                onClick={() => copyPrompt("direct")}
               >
                 프롬프트 복사
               </button>

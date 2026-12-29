@@ -780,7 +780,7 @@ else {
             const state=await window.ongi.state();
             const item=state.artworks.find(a=>a.petName==='동작 가져오기 검증');
             if(!item?.hasMotion)throw Error('Motion pack not saved');
-            return {id:item.id,reviewed:true,groups:4,prompt:(await window.ongi.motionPrompt({name:'터치',features:'흰 하트',style:'pixel',action:'walk'})).includes('RIGHT')};
+            return {id:item.id,reviewed:true,groups:4,prompt:(await window.ongi.motionPrompt({name:'요크셔테리어',features:'흰 하트',style:'pixel',action:'walk'})).includes('RIGHT')};
           })()`);
           result.motionWorkflow = flow;
           smokePetId = flow.id;
@@ -804,7 +804,7 @@ else {
           smokePetId = imported.id;
           result.manualImport = imported.hasMotion;
           result.promptReady = await w.webContents.executeJavaScript(
-            `window.ongi.chatPrompt({name:'터치',features:'흰 하트',style:'pixel'}).then(p=>p.includes('흰 하트') && p.includes('4 columns'))`,
+            `window.ongi.chatPrompt({name:'요크셔테리어',features:'흰 하트',style:'pixel'}).then(p=>p.includes('흰 하트') && p.includes('4 columns'))`,
           );
         }
         if (smokePetId) {

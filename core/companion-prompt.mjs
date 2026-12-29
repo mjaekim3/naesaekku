@@ -5,13 +5,21 @@
 // states what the model must draw.
 const oneLine = (value) => value.replace(/\s+/g, " ").trim();
 
-export function companionSheetPrompt({ name, features }) {
-  const notes = oneLine(features || "") || "none; follow the photos";
-  return `Create ONE square PNG with a real transparent background: a 4×4 sprite sheet (16 equal cells, read left to right, top to bottom) of the SAME pet as in the attached photos, for a desktop pet app.
+export function companionSheetPrompt({ name, features, stage }) {
+  if (stage === "portrait") {
+    return `사진 한 장 속 반려동물 ${oneLine(name)}의 기준 캐릭터 한 마리만 그려주세요. 특징: ${oneLine(features || "") || "사진에서 확인되는 특징을 유지"}.
+편안히 서 있는 전신을 살짝 옆에서 보여주세요. 눈 간격, 주둥이 길이, 귀 모양, 체형, 꼬리와 좌우 털 무늬를 관찰하고 보이지 않는 부분에 독특한 무늬를 새로 만들지 마세요. 눈을 키우거나 억지로 웃게 하지 마세요.
+가는 갈색 윤곽선, 부드러운 크림색 하이라이트와 옅은 음영의 따뜻한 2D 그림체로 그려주세요. 너부리 참고 그림이 있다면 그림체만 참고하세요.
+글자와 소품 없이 귀부터 발끝까지 담은 투명 PNG 한 장을 만들고 멈추세요. 제가 외형을 확인하기 전에는 동작 시트를 만들지 마세요.`;
+  }
+  const approved = stage === "approved";
+  const source = approved ? "the final character drawing I approve in this chat" : "the attached photos";
+  const notes = oneLine(features || "") || (approved ? "none; follow the approved drawing" : "none; follow the photos");
+  return `Create ONE square PNG with a real transparent background: a 4×4 sprite sheet (16 equal cells, read left to right, top to bottom) of the SAME pet as in ${source}, for a desktop pet app.
 
 PET
 Name: ${oneLine(name)}. Owner's notes (must follow): ${notes}.
-Match the photos exactly: species, face shape, eye size and spacing, muzzle, ear shape, body proportions, tail length, fur colors and markings. Do not make it cuter (no bigger eyes, rounder head or shorter muzzle). Draw the same character in every cell, never the photos themselves. Natural expression: cats keep a relaxed closed mouth; dogs get no forced tongue or human smile.
+Match ${approved ? "the approved drawing exactly in every pose, including left/right marking placement. Change only pose and expression. Preserve" : "the photos exactly"}: species, face shape, eye size and spacing, muzzle, ear shape, body proportions, tail length, fur colors and markings. Do not make it cuter (no bigger eyes, rounder head or shorter muzzle). Draw the same character in every cell, never the photos themselves. Natural expression: cats keep a relaxed closed mouth; dogs get no forced tongue or human smile.
 
 STYLE
 Warm 2D cartoon: thin brown outlines, soft cream highlights, light shading, neatly simplified fur. No pixel art, photorealism or 3D.

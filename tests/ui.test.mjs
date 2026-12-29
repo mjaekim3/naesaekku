@@ -22,7 +22,9 @@ test("empty studio explains photo workflow and never pretends an image is genera
     }),
   );
   expect(html).toContain('value="너부리"');
-  expect(html).toContain("꼬리가 보노보노의 너부리 같음");
+  expect(html).not.toContain("꼬리가 보노보노의 너부리 같음");
+  expect(html).toContain("기준 그림 요청 복사");
+  expect(html).toContain("이 그림으로 동작 요청 복사");
   expect(html).toContain("우리 아이 소개");
   for (const removed of [
     "OpenAI",

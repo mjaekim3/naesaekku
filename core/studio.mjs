@@ -173,6 +173,16 @@ export class Studio {
     });
   }
   async importPetSheet(r) {
+    const demo = r?.demo === "yorkie";
+    if (demo) {
+      const saved = this.data.artworks.find(a => a.demo === "yorkie" && !a.deletedAt);
+      if (saved) return saved;
+      r = {
+        name: "요크셔테리어",
+        sheetFormat: "companion-v1",
+        file: { name: "yorkie.png", bytes: await readFile(new URL("./yorkie.png", import.meta.url)) },
+      };
+    }
     if (!r || !text(r.name, 40, true))
       throw Error("아이의 이름을 먼저 입력해주세요.");
     const sheetFormat = r.sheetFormat ?? "legacy";
@@ -202,7 +212,8 @@ export class Studio {
     await writeFile(join(this.dir, "assets", id + ".png"), idle);
     const item = {
       id,
-      name: r.name + " · 가져온 동작",
+      ...(demo ? { demo: "yorkie" } : {}),
+      name: r.name + (demo ? " · 반려견 데모" : " · 가져온 동작"),
       petName: r.name,
       sheetFormat,
       source: "imported",
