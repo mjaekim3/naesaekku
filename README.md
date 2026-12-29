@@ -230,7 +230,8 @@ Electron 실행 검증은 `electron . --smoke`를 사용합니다. 격리된 데
 
 - `work/cloudflare-free` 브랜치와 origin 주소가 일치하고 작업 트리가 깨끗할 때만 업데이트합니다.
 - 기존 로컬 커밋이 원격 이력에 포함되어 있을 때만 fast-forward 하며, 로컬 변경이나 분기된 이력이 있으면 멈춥니다.
-- 패키지 잠금 파일, Node 버전 등이 변경되면 `npm ci`로 의존성을 다시 설치합니다. 변경이 없으면 재설치를 건너뜁니다.
+- 패키지 잠금 파일, Node 버전 등이 변경되면 `npm ci --ignore-scripts`로 잠금된 의존성을 설치하고 개발 실행에 불필요한 설치 스크립트는 건너뜁니다. 변경이 없으면 재설치를 건너뜁니다.
+- 바로가기는 업데이트된 저장소의 `scripts/run-local.mjs`를 실행하므로, 실행 로직의 수정도 이후 자동 반영됩니다.
 - Electron 44는 첫 실행 시 런타임을 내려받으므로, npm 패키지 설치와 별도로 Electron CLI를 확인합니다. 설치 파일 제작에만 필요한 electron-winstaller 설치 스크립트를 승인할 필요는 없습니다.
 - 빌드 후 등록 화면이 아닌 데스크톱 펫을 실행합니다.
 - 기존 개발용 테스트 프로필(`%LOCALAPPDATA%\Naesaekku-Cloudflare-Test`)을 사용하며 설치판 데이터는 변경하지 않습니다.
