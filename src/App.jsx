@@ -36,6 +36,89 @@ export default function App({ initial = EMPTY }) {
     [view, setView] = useState(null),
     [blinkView, setBlinkView] = useState(null),
     [working, setWorking] = useState(false);
+  const [photo, setPhoto] = useState(null);
+  const [master, setMaster] = useState(null);
+  const [progress, setProgress] = useState("");
+  const [localError, setLocalError] = useState("");
+  const [jobId, setJobId] = useState(null);
+  const [finished, setFinished] = useState(false);
+  function resetMaster() {
+    setMaster(null);
+    setFinished(false);
+    setLocalError("");
+  }
+  async function choosePhoto(file) {
+    if (!file) return;
+    resetMaster();
+    setPhoto(null);
+    setWorking(true);
+    try {
+      if (!/\.(jpe?g|png|webp)$/i.test(file.name) || file.size > 20 * 1024 * 1024)
+        throw Error("20MB 이하의 JPG, PNG, WebP 사진을 선택해주세요.");
+      const src = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(Error("사진을 읽을 수 없어요."));
+        reader.readAsDataURL(file);
+      });
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      setPhoto({ file, src });
+    } catch (e) {
+      setLocalError(e.message);
+    } finally {
+      setWorking(false);
+    }
+  }
+  async function makeLocal(animate, approved = master) {
+    setWorking(true);
+    setLocalError("");
+    setProgress("이 PC의 생성 도구를 확인하고 있어요.");
+    try {
+      const status = await bridge.localStatus();
+      if (!status.ready) throw Error(status.message + " 아래에서 직접 만드는 방법도 이용할 수 있어요.");
+      let request;
+      if (animate) {
+        request = { phase: "animate", baseId: approved.id };
+      } else {
+        let id = photo.id;
+        if (!id) {
+          const [saved] = await bridge.importPhotos([await imageFile(photo.file)]);
+          id = saved.id;
+          setPhoto({ ...photo, id });
+        }
+        request = { phase: "portrait", photoIds: [id], name: name.trim(), features, style: "storybook" };
+      }
+      let job = await bridge.startLocal(request);
+      setJobId(job.id);
+      while (job?.status === "running") {
+        setProgress(job.stage);
+        await new Promise(resolve => setTimeout(resolve, 700));
+        job = await bridge.job(job.id);
+      }
+      if (job?.status !== "complete")
+        throw Error(job?.error || "생성이 중단됐어요. 다시 시도해주세요.");
+      const next = await refresh();
+      const item = next.artworks.find(a => a.id === job.artworkId);
+      if (!item) throw Error("보관함에서 결과를 찾을 수 없어요.");
+      if (animate) {
+        setSelected(item.id);
+        setPixel(false);
+        setFinished(approved === master);
+        setPage("studio");
+        requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ block: "center" }));
+      } else {
+        setMaster({ id: item.id, src: await bridge.asset(item.id) });
+      }
+    } catch (e) {
+      setLocalError(e.message);
+    } finally {
+      setWorking(false);
+      setProgress("");
+      setJobId(null);
+    }
+  }
   const sheetFile = useRef(),
     artFile = useRef(),
     initialized = useRef(false);
@@ -364,7 +447,7 @@ export default function App({ initial = EMPTY }) {
               id="sheet-pet-name"
               value={name}
               maxLength={40}
-              onChange={(e) => setName(e.target.value)}
+              disabled={working} onChange={(e) => { resetMaster(); setName(e.target.value); }}
               placeholder="예: 너부리"
             />
             <label className="field-label" htmlFor="sheet-features">
@@ -374,15 +457,39 @@ export default function App({ initial = EMPTY }) {
               id="sheet-features"
               value={features}
               maxLength={2000}
-              onChange={(e) => setFeatures(e.target.value)}
+              disabled={working} onChange={(e) => { resetMaster(); setFeatures(e.target.value); }}
               placeholder="선택 사항 · 예: 왼쪽 귀 끝에 흰 점"
             />
-            <h2>② 너부리 그림체로 만들기</h2>
+            <section aria-label="사진 한 장으로 시작" style={{background:"#f0f5eb",borderRadius:20,padding:22,margin:"20px 0"}}>
+              <h2>사진 한 장으로 시작</h2>
+              <p>얼굴과 몸이 잘 보이는 사진을 골라주세요. 기준 그림을 확인한 뒤 동작을 만들어요.</p>
+              <input type="file" aria-label="반려동물 사진 선택" accept="image/jpeg,image/png,image/webp"
+                disabled={working} onChange={e => { choosePhoto(e.target.files[0]); e.target.value = ""; }} />
+              <p className="hint">Ollama와 ComfyUI가 필요해요. 기준 그림 만들기를 누르면 이 PC에 사진이 저장돼요.</p>
+              {photo && <div style={{display:"flex",flexWrap:"wrap",gap:12}}>
+                {[photo, master].map((item,i) => item && <figure key={i} style={{flex:"1 1 160px",background:"#fffdf8",borderRadius:16,margin:0,padding:12,textAlign:"center"}}>
+                  <img src={item.src} alt={i ? "기준 그림" : "원본 사진"} style={{width:"100%",height:208,objectFit:"contain"}} />
+                  <figcaption>{i ? "기준 그림" : "원본 사진"}</figcaption>
+                </figure>)}
+              </div>}
+              {master && !finished && <p>눈매와 귀, 털 무늬가 닮았나요? 이 그림을 모든 동작의 기준으로 사용해요.</p>}
+              {photo && !finished && <div style={{display:"flex",flexWrap:"wrap",gap:10,marginTop:14}}>
+                {master && <button className="primary" disabled={working} onClick={() => makeLocal(true)}>이 모습으로 동작 만들기</button>}
+                <button className={master ? "outline-button" : "primary"} disabled={working || !name.trim()} onClick={() => makeLocal(false)}>
+                  {master ? "다시 그리기" : "기준 그림 만들기"}
+                </button>
+              </div>}
+              {finished && <p role="status">기억 보관함에 저장했어요. 아래 미리보기에서 바탕화면으로 데려갈 수 있어요.</p>}
+              {progress && <p role="status">{progress}</p>}
+              {jobId && <button onClick={() => bridge.cancel(jobId).catch(e => setLocalError(e.message))}>생성 취소</button>}
+              {localError && <p role="alert">{localError}</p>}
+            </section>
+            <h2>다른 방법 · ChatGPT에서 직접 만들기</h2>
             <p className="hint">그림체는 기본 너부리처럼 따뜻한 2D 캐릭터로 통일해요. 우리 아이의 얼굴·귀·꼬리·무늬는 원본 사진 그대로 살려요.</p>
             <div role="img" aria-label="기본 너부리 그림체 참고" style={{width:150,height:200,backgroundImage:'url("./neoburie/neoburie-pixel-walk-v3.png")',backgroundSize:"1000% 100%",backgroundRepeat:"no-repeat"}} />
             <a className="outline-button" href="./neoburie/neoburie-pixel-walk-v3.png" download="너부리-그림체-참고.png">너부리 그림체 참고 이미지 저장</a>
             <p className="hint">너부리 그림은 선택 사항이에요. 그림체만 참고할 때 함께 첨부하세요.</p>
-            <h2>③ 기준 그림부터 확인하기</h2>
+            <h2>② 기준 그림부터 확인하기</h2>
             <p>ChatGPT에 얼굴과 몸이 잘 보이는 사진 한 장을 직접 첨부하고 기준 그림 요청을 붙여넣으세요.</p>
             <button disabled={!name.trim() || working} onClick={() => copyPrompt("portrait")}>기준 그림 요청 복사</button>
             <p>눈·귀·털 무늬와 꼬리를 비교하고 다른 곳은 수정을 요청하세요. 마음에 들면 같은 대화에 동작 요청을 붙여넣으세요.</p>
@@ -426,7 +533,7 @@ export default function App({ initial = EMPTY }) {
               요청할 수 있어요. 배치가 반복해서 틀릴 때 함께 첨부하세요. 참고
               이미지의 글자와 선은 완성본에서 빼도록 프롬프트에 안내되어 있어요.
             </p>
-            <h2>④ 완성된 이미지를 저장하고 가져오기</h2>
+            <h2>③ 완성된 이미지를 저장하고 가져오기</h2>
             <ol className="import-guide">
               <li>
                 ChatGPT가 <strong>16칸 동작 시트 이미지</strong>를 완성할 때까지
@@ -705,7 +812,7 @@ export default function App({ initial = EMPTY }) {
                       <p>
                         사진 속 작은 특징까지 담아
                         <br />
-                        ChatGPT에서 시트를 만든 뒤 가져와주세요.
+                        사진 한 장으로 시작하거나 동작 시트를 가져와주세요.
                       </p>
                       <span>YOUR FRIEND, IN A NEW LITTLE WORLD</span>
                     </div>
@@ -727,6 +834,11 @@ export default function App({ initial = EMPTY }) {
                   </span>
                 </div>
                 <div className="canvas-actions">
+                  {artwork?.portrait && (
+                    <button className="primary" disabled={working} onClick={() => makeLocal(true, artwork)}>
+                      이 기준 그림으로 동작 만들기
+                    </button>
+                  )}
                   {artwork?.hasMotion && (
                     <button
                       className="primary"

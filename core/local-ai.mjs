@@ -226,6 +226,7 @@ export class LocalAI {
     prompt,
     signal,
     motion = false,
+    companion = false,
     onProgress = () => {},
   }) {
     // One image contains the references so the model can see more than the first photo.
@@ -273,12 +274,18 @@ export class LocalAI {
       ? uploaded.subfolder + "/" + uploaded.name
       : uploaded.name;
     if (motion) {
+      const poses = companion ? [...POSES.slice(0, 12),
+        "sitting three-quarter view greeting, both front paws planted, tail left",
+        "same greeting, same paws and face, tail slightly right, cats slow blink",
+        "suspended upright facing front, forepaws hanging at waist, hind paws lower, full tail visible, no hands",
+        "landing on all four paws in three-quarter view, knees flexed",
+      ] : POSES;
       const frames = [];
-      for (let i = 0; i < POSES.length; i++) {
+      for (let i = 0; i < poses.length; i++) {
         signal?.throwIfAborted();
         const posePrompt =
           "Draw exactly ONE full-body sprite of the SAME pet character in the reference. Preserve its exact forehead markings, coat, face, ears, palette and character design. " +
-          POSES[i] +
+          poses[i] +
           ". Keep the entire animal centered with 15 percent clear padding. Same camera scale in every pose. Only one animal. No sheet, no panels, no labels.";
         const frame = await this.generate(image, posePrompt, signal, 314159);
         frames.push({

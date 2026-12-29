@@ -271,3 +271,35 @@ test("local photo to motion uses no API key or paid renderer and persists animat
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("photo review waits for approval and reuses only the selected portrait", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "portrait-"));
+  try {
+    const sheet = await (await import("node:fs/promises")).readFile(new URL("../core/yorkie.png", import.meta.url));
+    const portrait = await sharp(sheet).extract({left:0, top:704, width:352, height:352}).png().toBuffer();
+    const local = {
+      status: async () => ({ready:true}),
+      analyze: vi.fn(async () => "tan ears"),
+      render: vi.fn(async ({motion}) => ({buffer: motion ? sheet : portrait})),
+    };
+    const studio = await Studio.open({dir, local, getKey: () => ""});
+    const [photo] = await studio.importPhotos([{name:"dog.png", bytes:portrait}]);
+    const run = async request => {
+      const task = await studio.startLocal(request);
+      while (studio.active) await new Promise(resolve => setTimeout(resolve, 10));
+      const result = studio.job(task.id);
+      expect(result.status).toBe("complete");
+      return result.artworkId;
+    };
+    const baseId = await run({phase:"portrait", name:"초코", style:"storybook", features:"", photoIds:[photo.id]});
+    expect(local.render).toHaveBeenCalledTimes(1);
+    await expect(studio.startLocal({phase:"animate",baseId:photo.id})).rejects.toThrow();
+    const id = await run({phase:"animate",baseId});
+    expect(local.analyze).toHaveBeenCalledTimes(1);
+    expect(local.render.mock.calls[1][0].images).toEqual([await studio.bytes(baseId)]);
+    expect(studio.find(id)).toMatchObject({parentId:baseId, sheetFormat:"companion-v1"});
+    expect(await studio.petFrames(id)).toHaveLength(20);
+  } finally {
+    await rm(dir, {recursive:true, force:true});
+  }
+}, 15000);

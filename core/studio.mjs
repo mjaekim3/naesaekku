@@ -384,8 +384,15 @@ export class Studio {
     return this.local.status();
   }
   async startLocal(r) {
-    // Reuse photo/name validation, with no network-consent or API credential requirement.
-    this.validate({ ...r, mode: "pet", quality: "medium", consent: true });
+    const mode = r?.phase === "animate" ? "motion" : "pet";
+    if (mode === "motion") {
+      const master = this.data.artworks.find(a => a.id === r.baseId && !a.deletedAt);
+      if (!master?.portrait || master.source !== "local")
+        throw Error("먼저 기준 그림을 확인해주세요.");
+      r = { phase: "animate", baseId: master.id, name: master.petName,
+        style: master.style, features: "", photoIds: [] };
+    }
+    this.validate({ ...r, mode, quality: "medium", consent: true });
     if (this.active) throw Error("이미 진행 중인 생성이 있어요.");
     const id = randomUUID();
     const job = {
@@ -398,7 +405,7 @@ export class Studio {
     };
     this.active = id;
     this.jobs.set(id, job);
-    void this.runLocal(job, { ...r, mode: "pet" });
+    void this.runLocal(job, { ...r, mode });
     return this.job(id);
   }
   async runLocal(j, r) {
@@ -407,6 +414,10 @@ export class Studio {
       if (!status.ready) throw Error(status.message);
       const signal = j.controller.signal;
       signal.throwIfAborted();
+      if (r.mode === "motion") {
+        await this.runPet(j, r, null, options => this.local.render(options), "local");
+        return;
+      }
       j.stage = "이 PC에서 사진 특징 분석 중 · Ollama";
       const images = await Promise.all(r.photoIds.map((id) => this.bytes(id)));
       const analysis = await this.local.analyze(images, r.features, signal);
@@ -532,7 +543,7 @@ export class Studio {
     const photos = await Promise.all(r.photoIds.map((id) => this.bytes(id)));
     let master;
     if (r.mode === "pet") {
-      j.stage = "캐릭터 모습 생성 중 · 1/3";
+      j.stage = r.phase === "portrait" ? "기준 그림을 그리고 있어요" : "캐릭터 모습 생성 중 · 1/3";
       const result = await render({
         images: photos,
         prompt: buildPrompt({ ...r, mode: "generate" }),
@@ -545,6 +556,7 @@ export class Studio {
         await normalize(result.buffer),
         {
           name: r.name + " · 기본 모습",
+          ...(r.phase === "portrait" && source === "local" ? { portrait: true } : {}),
           petName: r.name,
           source,
           mode: "generate",
@@ -555,12 +567,19 @@ export class Studio {
       );
       await this.save();
       j.masterId = master.id;
+      if (master.portrait) {
+        j.artworkId = master.id;
+        j.status = "complete";
+        return;
+      }
     } else master = this.find(r.baseId);
-    j.stage = "걷기·대기·수면·간식 동작 생성 중 · 2/3";
+    const companion = source === "local" && r.phase === "animate";
+    j.stage = companion ? "승인한 그림으로 동작을 만들고 있어요" : "걷기·대기·수면·간식 동작 생성 중 · 2/3";
     if (signal.aborted) return;
     const result = await render({
       images: [await this.bytes(master.id), ...photos],
-      prompt: motionPrompt(r.name),
+      prompt: motionPrompt(r.name, companion ? "companion-v1" : "legacy"),
+      companion,
       motion: true,
       onProgress: (n) => {
         j.stage = `로컬 동작 생성 중 · ${n}/16 프레임`;
@@ -572,7 +591,7 @@ export class Studio {
     if (signal.aborted) return;
     j.stage = "프레임 정렬 및 투명 영역 검사 중 · 3/3";
     const id = randomUUID();
-    await savePetPack(this.dir, id, r.name, result.buffer);
+    await savePetPack(this.dir, id, r.name, result.buffer, companion ? "companion-v1" : undefined);
     if (signal.aborted) return;
     const buffer = await this.bytes(master.id);
     await writeFile(join(this.dir, "assets", id + ".png"), buffer);
@@ -584,6 +603,7 @@ export class Studio {
       mode: "pet",
       hasMotion: true,
       parentId: master.id,
+      ...(companion ? { sheetFormat: "companion-v1" } : {}),
       style: r.style,
       createdAt: new Date().toISOString(),
       thumbnail: master.thumbnail,
