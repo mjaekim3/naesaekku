@@ -57,3 +57,37 @@ test("walking invitation selects alternating greeting frames, then returns to id
   legacy.act("wag");
   expect(legacy.state).toBe("happy");
 });
+
+test("microphone-only probe works without a model and cannot trigger commands", async () => {
+  const { createVoice, VOICE_PAGE }=await import("../desktop/voice.mjs");
+  const handlers=new Map(), actions=[];
+  let requestPermission;
+  const ses={protocol:{handle(){}},setPermissionRequestHandler(fn){requestPermission=fn;},setPermissionCheckHandler(){},webRequest:{onBeforeRequest(){}}};
+  class Window {
+    constructor(){
+      const mainFrame={url:VOICE_PAGE};
+      this.webContents={mainFrame,getURL:()=>VOICE_PAGE,setWindowOpenHandler(){},on(){},send(){}};
+      Window.last=this;
+    }
+    isDestroyed(){return false;} on(){} async loadURL(){} show(){} focus(){} hide(){}
+  }
+  const {mkdtemp,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const dir=await mkdtemp(join(tmpdir(),"voice-probe-"));
+  try {
+    const voice=await createVoice({electron:{BrowserWindow:Window,ipcMain:{handle:(key,fn)=>handlers.set(key,fn)},session:{fromPartition:()=>ses},dialog:{}},dir,root:dir,onAction:a=>actions.push(a),onChanged(){}});
+    await voice.open();
+    const sender=Window.last.webContents;
+    const event={sender,senderFrame:sender.mainFrame};
+    const invoke=(name,value)=>handlers.get("voice:"+name)(event,value);
+    const allowed=()=>new Promise(resolve=>requestPermission(sender,"media",resolve,{isMainFrame:true,mediaTypes:["audio"]}));
+    expect(await allowed()).toBe(false);
+    expect(await invoke("probe")).toMatchObject({enabled:true,modelReady:false});
+    expect(await allowed()).toBe(true);
+    expect(await invoke("transcript","산책 갈까")).toBe(null);
+    expect(actions).toEqual([]);
+    await invoke("disable");
+    expect(await allowed()).toBe(false);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

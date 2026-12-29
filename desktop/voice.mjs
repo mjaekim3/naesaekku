@@ -23,7 +23,7 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
   const gate = new VoiceCommandGate(commands);
   let win = null, installing = false, installWorker = null, closing = false, disabled = false;
   let writes = Promise.resolve();
-  let generation = 0;
+  let generation = 0, probing = false;
   const ses = session.fromPartition(VOICE_PARTITION);
   ses.protocol.handle("app", request => {
     const url = new URL(request.url);
@@ -42,7 +42,7 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     webContents === win.webContents && webContents.getURL() === VOICE_PAGE;
   const trustedEvent = (e) => trustedWeb(e.sender) &&
     e.senderFrame === e.sender.mainFrame && e.senderFrame.url === VOICE_PAGE;
-  const enabled = () => gate.enabled;
+  const enabled = () => gate.enabled || probing;
   ses.setPermissionRequestHandler((webContents, permission, callback, details) =>
     callback(isVoicePermission({ enabled: enabled(), trusted: trustedWeb(webContents) && details.isMainFrame === true,
       permission, mediaTypes: details.mediaTypes })));
@@ -55,6 +55,7 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
 
   function stop() {
     generation++;
+    probing = false;
     gate.setEnabled(false);
     if (win && !win.isDestroyed()) win.webContents.send("voice:stop");
     onChanged();
@@ -112,12 +113,20 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     const token = generation;
     if (disabled || installing || !(await modelReady())) throw Error("모델을 먼저 설치해 주세요.");
     if (closing || disabled || token !== generation) throw Error("마이크를 켤 수 없어요.");
+    probing = false;
     gate.setEnabled(true);
     onChanged();
     return status();
   });
+  handler("probe", () => {
+    if (closing || disabled || installing || enabled()) throw Error("마이크를 사용할 수 없는 상태예요.");
+    gate.setEnabled(false);
+    probing = true;
+    onChanged();
+    return status();
+  });
   handler("disable", () => { stop(); return status(); });
-  handler("hide", () => { if (enabled()) win.hide(); });
+  handler("hide", () => { if (gate.enabled) win.hide(); });
   handler("transcript", (value) => {
     const action = gate.accept(value);
     if (action) onAction(action);

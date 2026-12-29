@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("voiceDesktop", {
   install: () => ipcRenderer.invoke("voice:install"),
   importModel: () => ipcRenderer.invoke("voice:import-model"),
   saveCommands: (commands) => ipcRenderer.invoke("voice:save-commands", commands),
+  probe: () => ipcRenderer.invoke("voice:probe"),
   enable: () => ipcRenderer.invoke("voice:enable"),
   disable: () => ipcRenderer.invoke("voice:disable"),
   hide: () => ipcRenderer.invoke("voice:hide"),

@@ -11,6 +11,8 @@ root.innerHTML = `
       <p id="model-status">한국어 오프라인 모델 확인 중…</p>
       <div class="actions"><button id="install">무료 모델 설치 (87MB)</button><button id="import">모델 ZIP 가져오기</button></div>
       <button id="toggle" class="primary" disabled>마이크 켜기</button>
+      <button id="probe">마이크 입력 테스트</button>
+      <div id="live" hidden><label for="level">마이크 입력</label> <meter id="level" min="0" max="1" value="0"></meter><p id="heard" class="small"></p></div>
       <button id="hide" hidden>창 숨기고 계속 듣기</button>
       <p class="small">음성은 PC에서만 처리되며 녹음·저장·외부 전송하지 않아요. 모델 설치 후 인터넷 연결이 필요 없어요. 창을 닫거나 화면을 잠그면 마이크가 꺼져요.</p>
       <p id="feedback" role="status" aria-live="polite"></p>
@@ -23,7 +25,7 @@ root.innerHTML = `
     </section>
   </main>`;
 const $ = id => document.getElementById(id);
-let rows = [], modelReady = false, busy = false, active = false, starting = false, dirty = false;
+let rows = [], modelReady = false, busy = false, active = false, starting = false, dirty = false, probing = false;
 let epoch = 0, model, recognizer, stream, context, source, processor, muted, pendingModel, cancelLoad;
 function feedback(text) { $("feedback").textContent = text; }
 function controls() {
@@ -32,9 +34,12 @@ function controls() {
   $("model-status").textContent = modelReady ? "한국어 모델 설치 완료 · 오프라인" : "최초 1회 무료 모델 설치가 필요해요.";
   $("install").hidden = modelReady; $("import").hidden = modelReady;
   $("install").disabled = busy || !api; $("import").disabled = busy || !api;
-  $("toggle").disabled = !api || busy || !modelReady || (dirty && !active && !starting);
+  $("toggle").disabled = !api || busy || (!modelReady && !active && !starting) || (dirty && !active && !starting);
+  $("probe").disabled = !api || busy || ((active || starting) && !probing);
+  $("probe").textContent = probing ? "입력 테스트 종료" : "마이크 입력 테스트";
+  $("live").hidden = !active;
   $("toggle").textContent = active || starting ? "마이크 끄기" : "마이크 켜기";
-  $("hide").hidden = !active;
+  $("hide").hidden = !active || probing;
   $("add").disabled = busy || active || starting || rows.length >= 30;
   $("save").disabled = busy || active || starting || !dirty;
   $("commands").querySelectorAll("input,select,button").forEach(el => { el.disabled = busy || active || starting; });
@@ -61,13 +66,15 @@ function update(state) {
   rows = state.commands.map(row => ({...row})); modelReady = state.modelReady; dirty=false; renderRows();
 }
 async function release() {
-  epoch++; active=false; starting=false;
+  epoch++; active=false; starting=false; probing=false;
+  $("level").value=0; $("heard").textContent="";
   cancelLoad?.(); cancelLoad=null;
   if (processor) { processor.onaudioprocess=null; processor.disconnect(); }
   source?.disconnect(); muted?.disconnect();
   stream?.getTracks().forEach(track => track.stop());
   if (context && context.state !== "closed") context.close().catch(() => {});
-  recognizer?.remove(); model?.terminate(); pendingModel?.terminate();
+  try { recognizer?.remove(); } catch {}
+  for (const item of [model,pendingModel]) { try { item?.terminate(); } catch {} try { item?.worker?.terminate(); } catch {} }
   processor=source=muted=stream=context=recognizer=model=pendingModel=null;
   controls();
 }
@@ -75,49 +82,76 @@ async function stop(message = "마이크가 꺼졌어요.") {
   await release(); feedback(message);
   try { await api?.disable(); } catch {}
 }
-async function start() {
-  if (active || starting || busy || dirty || !modelReady) return;
-  starting=true; const token=++epoch; controls(); feedback("로컬 인식 모델을 불러오는 중이에요…");
+async function start(probeOnly = false) {
+  if (active || starting || busy || (!probeOnly && (dirty || !modelReady))) return;
+  starting=true; probing=probeOnly; const token=++epoch;
+  let stage="마이크 사용 권한";
+  controls(); feedback("마이크 사용 준비 중…");
   try {
-    await api.enable();
+    await (probeOnly ? api.probe() : api.enable());
     if (epoch !== token) return;
-    const { Model } = await import("vosk-browser");
-    if (epoch !== token) return;
-    const candidate = new Model(new URL("./model-ko-0.22.tar.gz", document.baseURI).href, -2);
-    pendingModel=candidate;
-    await new Promise((resolve,reject) => {
-      const timeout=setTimeout(() => reject(Error("모델 준비 시간이 초과됐어요.")), 120000);
-      cancelLoad=()=>{clearTimeout(timeout);reject(Error("Canceled"));};
-      candidate.on("load", ev => { clearTimeout(timeout); ev.result ? resolve() : reject(Error("음성 모델을 열지 못했어요.")); });
-      candidate.on("error", ev => { clearTimeout(timeout); reject(Error(ev.error || "음성 모델 오류")); });
-    });
-    if (epoch !== token) { candidate.terminate(); return; }
-    cancelLoad=null; pendingModel=null; model=candidate;
+    if (!probeOnly) {
+      stage="음성 인식 엔진";
+      feedback("로컬 인식 엔진을 불러오는 중이에요…");
+      const { Model } = await import("vosk-browser");
+      if (epoch !== token) return;
+      stage="한국어 모델";
+      feedback("한국어 모델을 불러오는 중이에요. 첫 실행은 오래 걸릴 수 있어요.");
+      // A new cache key avoids any partially extracted model from the prior release.
+      const candidate = new Model(new URL("./model-ko-0.22.tar.gz?cache=2", document.baseURI).href, -2);
+      pendingModel=candidate;
+      await new Promise((resolve,reject) => {
+        const timeout=setTimeout(() => reject(Error("모델 준비 시간이 초과됐어요.")), 180000);
+        const fail=message=>{clearTimeout(timeout);reject(Error(message));};
+        cancelLoad=()=>fail("Canceled");
+        candidate.on("load", ev => { clearTimeout(timeout); ev.result ? resolve() : fail("음성 모델을 열지 못했어요."); });
+        candidate.on("error", ev => fail(ev.error || "음성 모델 오류"));
+        // vosk-browser 0.0.8 does not forward native Worker errors itself.
+        candidate.worker?.addEventListener("error", ev => fail(ev.message || "음성 인식 워커 오류"), {once:true});
+      });
+      if (epoch !== token) return;
+      cancelLoad=null; pendingModel=null; model=candidate;
+    }
+    stage="마이크 연결";
+    feedback("Windows 마이크에 연결하는 중이에요…");
     const media = await navigator.mediaDevices.getUserMedia({ video:false, audio:{ channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
     if (epoch !== token) { media.getTracks().forEach(t => t.stop()); return; }
     stream=media;
+    stage="오디오 처리";
     context=new AudioContext({sampleRate:16000});
     await context.resume();
     if (epoch !== token) return;
-    recognizer=new model.KaldiRecognizer(context.sampleRate);
-    recognizer.on("result", async event => {
-      if (!active || epoch !== token) return;
-      const text=event.result?.text || "";
-      if (!text.trim()) return;
-      try { const action=await api.transcript(text); if (epoch === token && active && action) feedback("명령을 알아들었어요! · " + VOICE_ACTIONS[action]); } catch {}
-    });
-    recognizer.on("error", () => { if (epoch === token) stop("음성 인식 오류로 마이크를 껐어요."); });
+    if (!probeOnly) {
+      stage="한국어 인식기";
+      recognizer=new model.KaldiRecognizer(context.sampleRate);
+      recognizer.on("result", async event => {
+        if (!active || epoch !== token) return;
+        const text=event.result?.text || "";
+        if (!text.trim()) return;
+        $("heard").textContent="인식: "+text;
+        try { const action=await api.transcript(text); if (epoch === token && active) feedback(action ? "명령을 알아들었어요! · " + VOICE_ACTIONS[action] : "등록된 문장으로 말해 보세요."); } catch {}
+      });
+      recognizer.on("error", event => { if (epoch === token) stop("한국어 인식 오류: "+(event.error || "알 수 없는 오류")); });
+    }
+    stage="오디오 입력";
     stream.getTracks().forEach(track => track.addEventListener("ended", () => { if (epoch === token) stop("마이크 연결이 끊겼어요."); }));
     source=context.createMediaStreamSource(stream);
-    // ScriptProcessor is compatible with Vosk's browser API. A muted output
-    // keeps the audio graph running without playing the user's microphone back.
     processor=context.createScriptProcessor(4096,1,1);
     muted=context.createGain(); muted.gain.value=0;
-    processor.onaudioprocess=event => { if (active && epoch === token) { try { recognizer.acceptWaveform(event.inputBuffer); } catch { stop("음성 인식 오류로 마이크를 껐어요."); } } };
+    processor.onaudioprocess=event => {
+      if (!active || epoch !== token) return;
+      try {
+        const samples=event.inputBuffer.getChannelData(0);
+        let sum=0; for (const sample of samples) sum+=sample*sample;
+        $("level").value=Math.min(1,Math.sqrt(sum/samples.length)*5);
+        if (!probeOnly) recognizer.acceptWaveform(event.inputBuffer);
+      } catch (error) { stop("오디오 입력 오류: "+(error.message || error)); }
+    };
     source.connect(processor); processor.connect(muted); muted.connect(context.destination);
-    active=true; starting=false; controls(); feedback("듣고 있어요. “산책 갈까?”라고 말해 보세요.");
+    active=true; starting=false; controls();
+    feedback(probeOnly ? "말해 보세요. 입력 막대가 움직이면 마이크가 연결된 거예요. 테스트 중에는 명령을 실행하지 않아요." : "듣고 있어요. “산책 갈까?”라고 말해 보세요.");
   } catch (error) {
-    if (epoch === token) await stop("시작하지 못했어요. " + (error?.name === "NotAllowedError" ? "Windows 마이크 권한을 확인해 주세요." : "모델과 마이크 연결을 확인해 주세요."));
+    if (epoch === token) await stop(stage+" 실패: "+(error?.name === "NotAllowedError" ? "Windows 마이크 권한을 확인해 주세요." : String(error?.message || error).slice(0,300)));
   }
 }
 async function install(imported) {
@@ -127,7 +161,7 @@ async function install(imported) {
   finally { busy=false; controls(); }
 }
 $("install").onclick=()=>install(false); $("import").onclick=()=>install(true);
-$("toggle").onclick=()=>active||starting ? stop() : start(); $("hide").onclick=()=>api.hide();
+$("toggle").onclick=()=>active||starting ? stop() : start(); $("probe").onclick=()=>probing ? stop() : start(true); $("hide").onclick=()=>api.hide();
 $("add").onclick=()=>{ rows.push({phrase:"",action:"wag"}); dirty=true; renderRows(); };
 $("save").onclick=async()=>{ busy=true; controls(); try { update(await api.saveCommands(rows)); feedback("명령어를 저장했어요."); } catch(error){ feedback(error.message); } finally {busy=false; controls();} };
 api?.onStop(()=> { if (active || starting) { release(); feedback("마이크가 꺼졌어요."); } });
