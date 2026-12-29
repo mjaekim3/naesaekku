@@ -42,7 +42,11 @@ export default function App({ initial = EMPTY }) {
   const [localError, setLocalError] = useState("");
   const [jobId, setJobId] = useState(null);
   const [finished, setFinished] = useState(false);
+  const [cloud, setCloud] = useState(true);
+  const [correction, setCorrection] = useState("");
+  const [keyInput, setKeyInput] = useState("");
   function resetMaster() {
+    setCorrection("");
     setMaster(null);
     setFinished(false);
     setLocalError("");
@@ -71,16 +75,29 @@ export default function App({ initial = EMPTY }) {
       setWorking(false);
     }
   }
-  async function makeLocal(animate, approved = master) {
+  async function makePet(animate, approved = master, correct = false) {
+    const online = animate || correct ? approved.source === "generated" : cloud;
+    const target = animate ? "승인한 기준 그림과 이름으로 동작 시트 생성"
+      : correct ? "기준 그림과 이름, 수정 요청으로 외형 수정"
+      : "원본 사진과 이름, 특징으로 기준 그림 생성";
+    if (working) return;
+    if (online && !window.confirm(target + "\n\nOpenAI로 전송하며 고품질 이미지 1회 비용이 발생합니다. 취소해도 처리된 요청은 청구될 수 있습니다. 계속할까요?")) return;
     setWorking(true);
     setLocalError("");
-    setProgress("이 PC의 생성 도구를 확인하고 있어요.");
+    setError("");
+    setProgress(online ? "클라우드 생성을 준비하고 있어요." : "이 PC의 생성 도구를 확인하고 있어요.");
     try {
-      const status = await bridge.localStatus();
-      if (!status.ready) throw Error(status.message + " 아래에서 직접 만드는 방법도 이용할 수 있어요.");
+      if (online && !data.hasKey) {
+        if (!keyInput.trim()) throw Error("위의 클라우드 설정에 API 키를 입력해주세요.");
+        if (keyInput.trim().length < 12) throw Error("API 키를 확인해주세요.");
+      } else if (!online) {
+        const status = await bridge.localStatus();
+        if (!status.ready) throw Error(status.message + " 아래에서 직접 만드는 방법도 이용할 수 있어요.");
+      }
       let request;
-      if (animate) {
-        request = { phase: "animate", baseId: approved.id };
+      if (animate || correct) {
+        request = { phase: correct ? "correct" : "animate", baseId: approved.id,
+          ...(correct ? { instruction: correction.trim() } : {}) };
       } else {
         let id = photo.id;
         if (!id) {
@@ -90,10 +107,12 @@ export default function App({ initial = EMPTY }) {
         }
         request = { phase: "portrait", photoIds: [id], name: name.trim(), features, style: "storybook" };
       }
-      let job = await bridge.startLocal(request);
+      let job = online
+        ? await bridge.start({ ...request, consent: true, sessionKey: data.hasKey ? undefined : keyInput.trim() })
+        : await bridge.startLocal(request);
       setJobId(job.id);
       while (job?.status === "running") {
-        setProgress(job.stage);
+        setProgress(job.stage || "기준 그림을 만들고 있어요. 잠시만 기다려주세요.");
         await new Promise(resolve => setTimeout(resolve, 700));
         job = await bridge.job(job.id);
       }
@@ -109,10 +128,13 @@ export default function App({ initial = EMPTY }) {
         setPage("studio");
         requestAnimationFrame(() => document.querySelector(".result-panel")?.scrollIntoView({ block: "center" }));
       } else {
-        setMaster({ id: item.id, src: await bridge.asset(item.id) });
+        setMaster({ id: item.id, source: item.source, src: await bridge.asset(item.id) });
+        setCorrection("");
+        setSelected(item.id);
       }
     } catch (e) {
       setLocalError(e.message);
+      setError(e.message);
     } finally {
       setWorking(false);
       setProgress("");
@@ -463,9 +485,25 @@ export default function App({ initial = EMPTY }) {
             <section aria-label="사진 한 장으로 시작" style={{background:"#f0f5eb",borderRadius:20,padding:22,margin:"20px 0"}}>
               <h2>사진 한 장으로 시작</h2>
               <p>얼굴과 몸이 잘 보이는 사진을 골라주세요. 기준 그림을 확인한 뒤 동작을 만들어요.</p>
+              <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+                {[true,false].map(value => <button key={String(value)} aria-pressed={cloud === value}
+                  className={cloud === value ? "primary" : "outline-button"} disabled={working}
+                  onClick={() => { if (cloud !== value) { setCloud(value); setKeyInput(""); resetMaster(); } }}>
+                  {value ? "클라우드 · 유료" : "이 PC에서 생성"}
+                </button>)}
+              </div>
+              {cloud ? <>
+                <p className="hint">OpenAI · {data.model || "이미지 생성"} · 고품질 1024×1024</p>
+                <p>기준 그림과 동작 시트를 각각 한 번씩 요청해요. 수정과 재시도는 별도 과금되며, 전송 전에 매번 확인해요. ChatGPT 구독료와 별도로 청구돼요.</p>
+                {data.hasKey ? <p className="hint">API 키 연결됨</p> :
+                  <label>OpenAI API 키 · 이 창에서만 사용
+                    <input type="password" autoComplete="off" value={keyInput} maxLength={512}
+                      disabled={working} onChange={e => setKeyInput(e.target.value)} />
+                  </label>}
+              </> : <p className="hint">이 PC에서 Ollama와 ComfyUI를 실행해주세요.</p>}
               <input type="file" aria-label="반려동물 사진 선택" accept="image/jpeg,image/png,image/webp"
                 disabled={working} onChange={e => { choosePhoto(e.target.files[0]); e.target.value = ""; }} />
-              <p className="hint">Ollama와 ComfyUI가 필요해요. 기준 그림 만들기를 누르면 이 PC에 사진이 저장돼요.</p>
+              <p className="hint">사진 선택만으로는 전송되지 않아요. 생성할 때 이 PC에 사진이 저장돼요.</p>
               {photo && <div style={{display:"flex",flexWrap:"wrap",gap:12}}>
                 {[photo, master].map((item,i) => item && <figure key={i} style={{flex:"1 1 160px",background:"#fffdf8",borderRadius:16,margin:0,padding:12,textAlign:"center"}}>
                   <img src={item.src} alt={i ? "기준 그림" : "원본 사진"} style={{width:"100%",height:208,objectFit:"contain"}} />
@@ -473,9 +511,14 @@ export default function App({ initial = EMPTY }) {
                 </figure>)}
               </div>}
               {master && !finished && <p>눈매와 귀, 털 무늬가 닮았나요? 이 그림을 모든 동작의 기준으로 사용해요.</p>}
+              {master && cloud && !finished && <label>수정할 부분
+                <input disabled={working} value={correction} maxLength={1000}
+                  placeholder="예: 왼쪽 귀의 흰 점을 조금 작게" onChange={e => setCorrection(e.target.value)} />
+                <button disabled={working || !correction.trim()} onClick={() => makePet(false, master, true)}>기준 그림 수정 · 유료</button>
+              </label>}
               {photo && !finished && <div style={{display:"flex",flexWrap:"wrap",gap:10,marginTop:14}}>
-                {master && <button className="primary" disabled={working} onClick={() => makeLocal(true)}>이 모습으로 동작 만들기</button>}
-                <button className={master ? "outline-button" : "primary"} disabled={working || !name.trim()} onClick={() => makeLocal(false)}>
+                {master && <button className="primary" disabled={working} onClick={() => makePet(true)}>이 모습으로 동작 만들기</button>}
+                <button className={master ? "outline-button" : "primary"} disabled={working || !name.trim() || (cloud && !data.hasKey && !keyInput.trim())} onClick={() => makePet(false)}>
                   {master ? "다시 그리기" : "기준 그림 만들기"}
                 </button>
               </div>}
@@ -835,8 +878,8 @@ export default function App({ initial = EMPTY }) {
                 </div>
                 <div className="canvas-actions">
                   {artwork?.portrait && (
-                    <button className="primary" disabled={working} onClick={() => makeLocal(true, artwork)}>
-                      이 기준 그림으로 동작 만들기
+                    <button className="primary" disabled={working} onClick={() => makePet(true, artwork)}>
+                      이 기준 그림으로 동작 만들기{artwork.source === "generated" ? " · 클라우드 유료" : " · 이 PC"}
                     </button>
                   )}
                   {artwork?.hasMotion && (

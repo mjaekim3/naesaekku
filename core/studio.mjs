@@ -442,6 +442,25 @@ export class Studio {
     }
   }
   async start(r) {
+    const { sessionKey, ...input } = r || {};
+    r = input;
+    // Reconstruct the request from the approved artwork. Never resend the
+    // photograph or trust a renderer-supplied list of extra references.
+    if (r?.phase === "animate" || r?.phase === "correct") {
+      const master = this.data.artworks.find(a => a.id === r.baseId && !a.deletedAt);
+      if (!master?.portrait || master.source !== "generated")
+        throw Error("클라우드에서 만든 기준 그림을 선택해주세요.");
+      r = {
+        phase: r.phase, mode: r.phase === "animate" ? "motion" : "refine",
+        consent: r.consent, baseId: master.id, photoIds: [],
+        name: master.petName, style: master.style, features: "",
+        instruction: r.instruction, quality: "high",
+      };
+    } else if (r?.phase === "portrait") {
+      if (!Array.isArray(r.photoIds) || r.photoIds.length !== 1)
+        throw Error("사진 한 장을 선택해주세요.");
+      r = { ...r, baseId: null, mode: "generate", style: "storybook", quality: "high" };
+    }
     this.validate(r);
     if (this.active)
       throw new Error(
@@ -449,7 +468,8 @@ export class Studio {
       );
     this.active = "starting";
     try {
-      const apiKey = await this.getKey();
+      const apiKey = typeof sessionKey === "string" && sessionKey.length >= 12 && sessionKey.length <= 512
+        ? sessionKey : await this.getKey();
       if (!apiKey) throw new Error("설정에서 OpenAI API 키를 연결해주세요.");
       const today = new Date().toISOString().slice(0, 10);
       this.data.attempts = this.data.attempts.filter((t) =>
@@ -520,6 +540,7 @@ export class Studio {
           style: r.style,
           quality: r.quality,
           source: "generated",
+          ...(r.phase === "portrait" || r.phase === "correct" ? { portrait: true } : {}),
           mode: r.mode,
           parentId: r.baseId || null,
           usage: result.usage || null,
@@ -573,7 +594,7 @@ export class Studio {
         return;
       }
     } else master = this.find(r.baseId);
-    const companion = source === "local" && r.phase === "animate";
+    const companion = r.phase === "animate";
     j.stage = companion ? "승인한 그림으로 동작을 만들고 있어요" : "걷기·대기·수면·간식 동작 생성 중 · 2/3";
     if (signal.aborted) return;
     const result = await render({
@@ -604,6 +625,7 @@ export class Studio {
       hasMotion: true,
       parentId: master.id,
       ...(companion ? { sheetFormat: "companion-v1" } : {}),
+      ...(source === "generated" ? { model: IMAGE_MODEL, usage: result.usage || null } : {}),
       style: r.style,
       createdAt: new Date().toISOString(),
       thumbnail: master.thumbnail,

@@ -187,3 +187,45 @@ test("a taller upright lifted cell does not shrink the other animations", async 
   // The lifted frame (10) keeps the same scale, so it stays 10% taller.
   expect((await height(pack.frames[10])) / (await height(pack.frames[4]))).toBeCloseTo(1.1, 1);
 });
+
+test("cloud photo review requires consent and sends only the approved drawing for motion", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cloud-pet-"));
+  try {
+    const frame = await sharp({create:{width:128,height:128,channels:4,background:"#ecab72"}}).png().toBuffer();
+    const calls = [];
+    const studio = await Studio.open({
+      dir, getKey: () => "",
+      render: async options => {
+        calls.push(options);
+        return { buffer: options.motion ? await sheet() : frame, usage:{ total_tokens:123 } };
+      },
+    });
+    const [photo] = await studio.importPhotos([{name:"pet.png",bytes:frame}]);
+    const request = {phase:"portrait",name:"콩이",features:"흰 발",photoIds:[photo.id]};
+    const sessionKey = "fixture-key-only";
+    async function run(input) {
+      const job = await studio.start({...input, consent:true, sessionKey});
+      while (studio.active) await new Promise(resolve => setTimeout(resolve,10));
+      const result = studio.job(job.id);
+      expect(result.status).toBe("complete");
+      return result.artworkId;
+    }
+    await expect(studio.start({...request,sessionKey})).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    const first = await run(request);
+    expect(calls).toHaveLength(1);
+    const baseId = await run({phase:"correct",baseId:first,instruction:"귀 끝만 진하게"});
+    expect(calls[1].prompt).toContain("귀 끝만 진하게");
+    await expect(studio.start({phase:"animate",baseId,sessionKey})).rejects.toThrow();
+    const pet = await run({phase:"animate",baseId,photoIds:[photo.id]});
+    expect(calls).toHaveLength(3);
+    expect(calls[2].images).toHaveLength(1);
+    expect(calls[2].images[0]).toEqual(await studio.bytes(baseId));
+    expect(studio.find(pet)).toMatchObject({parentId:baseId,sheetFormat:"companion-v1",usage:{total_tokens:123}});
+    expect(await studio.petFrames(pet)).toHaveLength(20);
+    expect(JSON.stringify(await studio.state())).not.toContain(sessionKey);
+    expect(await readFile(join(dir,"library.json"),"utf8")).not.toContain(sessionKey);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+},15000);

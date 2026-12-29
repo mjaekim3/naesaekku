@@ -26,13 +26,14 @@ test("empty studio explains photo workflow and never pretends an image is genera
   expect(html).toContain("기준 그림 요청 복사");
   expect(html).toContain("이 그림으로 동작 요청 복사");
   expect(html).toContain("우리 아이 소개");
+  expect(html).toContain("클라우드 · 유료");
+  expect(html).toContain("이 PC에서 생성");
+  expect(html).toContain('type="password"');
   for (const removed of [
-    "OpenAI",
     "로컬 AI",
     "사진 추가",
     "생성 품질",
     "다듬기",
-    "API 키",
   ]) {
     expect(html).not.toContain(removed);
   }

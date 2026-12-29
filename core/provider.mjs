@@ -2,7 +2,7 @@ import OpenAI, { toFile } from "openai";
 export const IMAGE_MODEL = "gpt-image-2.5-sunburst";
 export function createRenderer(
   factory = (key) =>
-    new OpenAI({ apiKey: key, timeout: 180_000, maxRetries: 0 }),
+    new OpenAI({ baseURL: "https://api.openai.com/v1", apiKey: key, timeout: 180_000, maxRetries: 0 }),
 ) {
   return async ({ images, prompt, quality, apiKey, signal }) => {
     const client = factory(apiKey);
