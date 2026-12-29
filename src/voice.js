@@ -1,5 +1,5 @@
 import "./voice.css";
-import { DEFAULT_VOICE_COMMANDS, VOICE_ACTIONS } from "../core/voice-commands.mjs";
+import { DEFAULT_VOICE_COMMANDS, VOICE_ACTIONS, buildCommandGrammar, isConfidentCommand } from "../core/voice-commands.mjs";
 
 const api = window.voiceDesktop;
 const root = document.querySelector("#root");
@@ -18,7 +18,7 @@ root.innerHTML = `
       <p id="feedback" role="status" aria-live="polite"></p>
     </section>
     <section class="panel">
-      <h2>내 명령어</h2><p class="small">말과 동작을 연결해 주세요. 저장한 문장 전체를 인식하면 반응합니다.</p>
+      <h2>내 명령어</h2><p class="small">말과 동작을 연결해 주세요. 등록한 명령어 중심으로 듣고, 확신도가 낮은 음성은 무시합니다.</p>
       <div id="commands"></div>
       <div class="actions"><button id="add">+ 명령어 추가</button><button id="save">저장</button></div>
       <p class="small">꼬리 흔들기는 반겨주기 2프레임이 있는 신규 동작 시트에서 재생됩니다. 기존 펫은 반겨주기 동작으로 대신해요.</p>
@@ -123,12 +123,14 @@ async function start(probeOnly = false) {
     if (epoch !== token) return;
     if (!probeOnly) {
       stage="한국어 인식기";
-      recognizer=new model.KaldiRecognizer(context.sampleRate);
+      recognizer=new model.KaldiRecognizer(context.sampleRate, buildCommandGrammar(rows));
+      recognizer.setWords(true);
       recognizer.on("result", async event => {
         if (!active || epoch !== token) return;
         const text=event.result?.text || "";
         if (!text.trim()) return;
         $("heard").textContent="인식: "+text;
+        if (!isConfidentCommand(event.result)) { feedback("확실히 알아듣지 못했어요. 다시 말해 주세요."); return; }
         try { const action=await api.transcript(text); if (epoch === token && active) feedback(action ? "명령을 알아들었어요! · " + VOICE_ACTIONS[action] : "등록된 문장으로 말해 보세요."); } catch {}
       });
       recognizer.on("error", event => { if (epoch === token) stop("한국어 인식 오류: "+(event.error || "알 수 없는 오류")); });

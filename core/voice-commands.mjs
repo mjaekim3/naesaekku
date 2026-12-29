@@ -31,6 +31,44 @@ export function validateCommands(input) {
     return { phrase, action: row.action };
   });
 }
+// The Korean 0.22 model stores many whole words rather than spacing variants.
+// It has "이리와", not "이리", and "가", "자", not the joined token "가자".
+const KOREAN_MODEL_FORMS = Object.freeze({
+  산책갈까: "산책 갈까",
+  산책가자: "산책 가 자",
+  이리와: "이리와",
+  잘자: "잘자",
+  일어나: "일어나",
+});
+export function buildCommandGrammar(commands) {
+  const phrases = new Set();
+  for (const row of validateCommands(commands)) {
+    const spaced = row.phrase.normalize("NFKC").toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, " ").trim().replace(/\s+/g, " ");
+    const joined = normalizePhrase(spaced);
+    const verified = Object.hasOwn(KOREAN_MODEL_FORMS, joined) ? KOREAN_MODEL_FORMS[joined] : null;
+    if (verified) phrases.add(verified);
+    else {
+      // The model may know the user's original spelling or a joined Korean word.
+      phrases.add(spaced);
+      phrases.add(joined);
+      // A syllable fallback supports names and commands not in its whole-word vocabulary.
+      if (/^[가-힣]+$/.test(joined)) phrases.add([...joined].join(" "));
+    }
+  }
+  // These exact noise/unknown symbols are present in the Korean 0.22 graph.
+  // Allow rejection instead of forcing every sound into a command.
+  phrases.add("<UNK>");
+  phrases.add("<SPOKEN_NOISE>");
+  return JSON.stringify([...phrases]);
+}
+export function isConfidentCommand(result) {
+  if (!result || !normalizePhrase(result.text) || /<[^>]+>|\[unk\]/i.test(result.text)) return false;
+  const words = result.result;
+  if (!Array.isArray(words) || !words.length) return false;
+  if (words.some(row=>!Number.isFinite(row?.conf) || row.conf < 0.35 || /<[^>]+>|\[unk\]/i.test(row.word))) return false;
+  return words.reduce((sum,row)=>sum+row.conf,0)/words.length >= 0.65;
+}
 export class VoiceCommandGate {
   constructor(commands = DEFAULT_VOICE_COMMANDS, now = Date.now) {
     this.now = now;

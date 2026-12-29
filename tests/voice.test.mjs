@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { normalizePhrase, validateCommands, VoiceCommandGate } from "../core/voice-commands.mjs";
+import { normalizePhrase, validateCommands, VoiceCommandGate, buildCommandGrammar, isConfidentCommand } from "../core/voice-commands.mjs";
 import { PetModel } from "../core/pet.mjs";
 import { isVoicePermission } from "../desktop/voice.mjs";
 
@@ -90,4 +90,24 @@ test("microphone-only probe works without a model and cannot trigger commands", 
     await invoke("disable");
     expect(await allowed()).toBe(false);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test("Korean command grammar uses model-aware spacing and rejection tokens", () => {
+  const commands=[{phrase:"이리 와",action:"pet"},{phrase:"산책 가자",action:"wag"},{phrase:"초롱아!",action:"pet"}];
+  const grammar=JSON.parse(buildCommandGrammar(commands));
+  expect(grammar).toContain("이리와");
+  expect(grammar).not.toContain("이리 와");
+  expect(grammar).toContain("산책 가 자");
+  expect(grammar).toContain("초 롱 아");
+  expect(grammar).toContain("<UNK>");
+  expect(grammar).toContain("<SPOKEN_NOISE>");
+  expect(grammar).not.toContain("의료원");
+});
+test("noise, missing confidence and low confidence cannot trigger an action", () => {
+  expect(isConfidentCommand({text:"이리와",result:[{word:"이리와",conf:0.9}]})).toBe(true);
+  expect(isConfidentCommand({text:"산책 갈까",result:[{word:"산책",conf:0.9},{word:"갈까",conf:0.7}]})).toBe(true);
+  expect(isConfidentCommand({text:"이리와",result:[{word:"이리와",conf:0.5}]})).toBe(false);
+  expect(isConfidentCommand({text:"<UNK> 이리와",result:[{word:"<UNK>",conf:0.99},{word:"이리와",conf:0.99}]})).toBe(false);
+  expect(isConfidentCommand({text:"이리와"})).toBe(false);
+  expect(isConfidentCommand({text:"산책 갈까",result:[{word:"산책",conf:0.99},{word:"갈까",conf:0.31}]})).toBe(false);
 });
