@@ -48,7 +48,7 @@ let rows = [], modelReady = false, busy = false, active = false, starting = fals
 let epoch = 0, model, recognizer, stream, context, source, processor, muted, pendingModel, cancelLoad, inputGate;
 let sensitivity=DEFAULT_MIC_SENSITIVITY;
 let speakerState={enabled:false,threshold:DEFAULT_SPEAKER_THRESHOLD,profiles:[],modelReady:false,available:false};
-let enrolling=null,timeline=null;
+let enrolling=null,timeline=null,speakerThresholdDraft=null;
 function renderSpeaker(){
   const v=speakerState;
   $("speaker-toggle").textContent=v.enabled?"ON":"OFF";
@@ -62,8 +62,9 @@ function renderSpeaker(){
   $("enroll").disabled=busy||starting||(!enrolling&&(active||!v.modelReady||!v.available||v.locked||v.profiles.length>=8));
   $("enroll").textContent=enrolling?"등록 취소":"목소리 등록";
   $("speaker-threshold").disabled=busy||starting||!!enrolling||!v.available||v.locked;
-  $("speaker-threshold").value=Math.round(v.threshold*100);
-  $("speaker-threshold-value").textContent=Math.round(v.threshold*100)+"%";
+  const displayedThreshold=speakerThresholdDraft??Math.round(v.threshold*100);
+  $("speaker-threshold").value=displayedThreshold;
+  $("speaker-threshold-value").textContent=displayedThreshold+"%";
   $("speaker-profiles").replaceChildren();
   for(const profile of v.profiles){
     const row=document.createElement("div");row.className="owner-row";
@@ -271,8 +272,17 @@ async function install(imported) {
 $("speaker-install").onclick=()=>{feedback("화자 인증 모델을 다운로드하는 중이에요…");speakerOperation(()=>api.speakerInstall());};
 $("speaker-import").onclick=()=>speakerOperation(()=>api.speakerImport());
 $("speaker-toggle").onclick=()=>speakerOperation(()=>api.speakerEnabled(!speakerState.enabled));
-$("speaker-threshold").oninput=()=>{$("speaker-threshold-value").textContent=$("speaker-threshold").value+"%";};
-$("speaker-threshold").onchange=()=>speakerOperation(()=>api.speakerThreshold(Number($("speaker-threshold").value)/100));
+$("speaker-threshold").oninput=()=>{
+  speakerThresholdDraft=Number($("speaker-threshold").value);
+  $("speaker-threshold-value").textContent=speakerThresholdDraft+"%";
+};
+$("speaker-threshold").onchange=async()=>{
+  // Snapshot the thumb value before speakerOperation refreshes the controls.
+  const selected=Number($("speaker-threshold").value);
+  speakerThresholdDraft=selected;
+  try { await speakerOperation(()=>api.speakerThreshold(selected/100)); }
+  finally { speakerThresholdDraft=null; renderSpeaker(); }
+};
 $("enroll").onclick=()=>{if(enrolling){stop();return;}const name=$("owner-name").value.trim();if(!name){feedback("보호자 이름을 입력해 주세요.");return;}if(confirm("본인 또는 동의한 보호자의 목소리 특징값을 암호화해 이 PC에 등록할까요?"))start(true,name);};
 $("sensitivity").oninput=()=>showSensitivity(Number($("sensitivity").value));
 $("sensitivity").onchange=async()=>{ try { await api?.saveSensitivity(sensitivity); } catch { feedback("마이크 감도를 저장하지 못했어요."); } };
