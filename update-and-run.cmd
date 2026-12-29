@@ -35,14 +35,19 @@ rem Recheck the worktree after fetching, before the fast-forward.
 node -e "const cp=require('node:child_process');if(cp.execFileSync('git',['branch','--show-current'],{encoding:'utf8'}).trim()!=='work/cloudflare-free'||cp.execFileSync('git',['status','--porcelain','--untracked-files=all'],{encoding:'utf8'}).trim())process.exit(1)" || goto fail
 git merge --ff-only FETCH_HEAD || goto fail
 echo [3/4] Checking dependencies...
-node -e "const fs=require('node:fs'),c=require('node:crypto');const flag='node_modules/.naesaekku-deps.sha256';const hash=c.createHash('sha256').update(fs.readFileSync('package-lock.json')).update(fs.readFileSync('package.json')).update(process.version+process.platform+process.arch).digest('hex');if(!fs.existsSync(flag)||fs.readFileSync(flag,'utf8')!==hash||!['node_modules/.bin/vite.cmd','node_modules/.bin/vitest.cmd','node_modules/electron/dist/electron.exe'].every(p=>fs.existsSync(p)))process.exit(1)"
+node -e "const fs=require('node:fs'),c=require('node:crypto');const flag='node_modules/.naesaekku-deps.sha256';const hash=c.createHash('sha256').update(fs.readFileSync('package-lock.json')).update(fs.readFileSync('package.json')).update(process.version+process.platform+process.arch).digest('hex');if(!fs.existsSync(flag)||fs.readFileSync(flag,'utf8')!==hash||!['node_modules/.bin/vite.cmd','node_modules/.bin/vitest.cmd','node_modules/.bin/electron.cmd'].every(p=>fs.existsSync(p)))process.exit(1)"
 if errorlevel 1 goto install
-goto build
+goto runtime
 
 :install
 echo Dependency versions changed or are not installed.
 call npm.cmd ci --no-audit --no-fund || goto fail
-node -e "const fs=require('node:fs'),c=require('node:crypto');if(!['node_modules/.bin/vite.cmd','node_modules/.bin/vitest.cmd','node_modules/electron/dist/electron.exe'].every(p=>fs.existsSync(p)))process.exit(1);fs.writeFileSync('node_modules/.naesaekku-deps.sha256',c.createHash('sha256').update(fs.readFileSync('package-lock.json')).update(fs.readFileSync('package.json')).update(process.version+process.platform+process.arch).digest('hex'))" || goto fail
+node -e "const fs=require('node:fs'),c=require('node:crypto');if(!['node_modules/.bin/vite.cmd','node_modules/.bin/vitest.cmd','node_modules/.bin/electron.cmd'].every(p=>fs.existsSync(p)))process.exit(1);fs.writeFileSync('node_modules/.naesaekku-deps.sha256',c.createHash('sha256').update(fs.readFileSync('package-lock.json')).update(fs.readFileSync('package.json')).update(process.version+process.platform+process.arch).digest('hex'))" || goto fail
+
+:runtime
+rem Electron 44 installs its binary lazily on the first CLI invocation.
+echo Preparing Electron runtime (first launch may download it)...
+call node_modules\.bin\electron.cmd --version || goto fail
 
 :build
 echo [4/4] Building the local app...
