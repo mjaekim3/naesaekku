@@ -58,6 +58,7 @@ const root = path.resolve(__dirname, "../dist");
 const dir = app.getPath("userData");
 let updates;
 let registration;
+let voice;
 let currentPack = null;
 let changePet;
 // The built-in Nerburi runs as a full work-area overlay (see
@@ -263,6 +264,15 @@ function items() {
       type: "checkbox",
       checked: model.roaming,
       click: () => act(model.roaming ? "pause" : "walk"),
+    },
+    { type: "separator" },
+    {
+      label: voice?.enabled() ? "음성 인식 · 마이크 끄기" : "음성으로 교감하기 · 마이크 OFF",
+      click: () => voice?.enabled() ? voice.stop() : voice?.open().catch(() => {}),
+    },
+    {
+      label: "음성 명령 설정",
+      click: () => voice?.open().catch(() => {}),
     },
     { type: "separator" },
     {
@@ -577,20 +587,34 @@ else {
       screen.on("display-metrics-changed", recoverDisplays);
       powerMonitor.on("suspend", () => {
         suspended = true;
+        voice?.suspend();
         endDrag();
         save();
       });
       powerMonitor.on("resume", () => {
         suspended = false;
+        voice?.resume();
         last = Date.now();
         recoverDisplays();
       });
       powerMonitor.on("lock-screen", () => {
         suspended = true;
+        voice?.suspend();
       });
       powerMonitor.on("unlock-screen", () => {
         suspended = false;
+        voice?.resume();
         last = Date.now();
+      });
+      const { createVoice } = await import("./voice.mjs");
+      voice = await createVoice({
+        electron: require("electron"), dir, root,
+        onAction: (action) => {
+          if (suspended || quitting || !ready) return;
+          if (!visible) show();
+          act(action);
+        },
+        onChanged: refreshTray,
       });
       tray = new Tray(
         nativeImage
@@ -874,6 +898,7 @@ else {
     if (quitting) return;
     quitting = true;
     registration?.allowQuit();
+    voice?.close();
     clearTimeout(timer);
     clearTimeout(smokeTimeout);
     if (model) {

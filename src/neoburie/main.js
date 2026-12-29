@@ -409,6 +409,10 @@ const command = (name) => {
     roaming = name === "roam";
     if (!roaming && mode === "chase") setMode("walk");
     if (roaming) chooseTarget();
+  } else if (name === "wag" || name === "pet") {
+    if (asleep()) { anchored = false; wakeUp(now); }
+    lastActivity = now;
+    showMessage("♥");
   } else if (name === "arrive") {
     const { maxX, maxY } = bounds();
     x = maxX / 2; y = maxY; draw();

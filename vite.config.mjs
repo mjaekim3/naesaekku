@@ -9,6 +9,7 @@ export default defineConfig({
         pet: "pet.html",
         neoburie: "neoburie.html",
         companion: "companion.html",
+        voice: "voice.html",
       },
     },
   },

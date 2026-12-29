@@ -163,6 +163,6 @@ api.onCommand((name) => {
     model.x = innerWidth / 2 - PET_WIDTH / 2;
     model.y = innerHeight - PET_HEIGHT - 24;
     model.act("wake");
-  } else if (["pause", "sleep", "wake", "pet", "eat"].includes(name)) model.act(name);
+  } else if (["pause", "sleep", "wake", "pet", "eat", "wag"].includes(name)) model.act(name);
 });
 requestAnimationFrame(frame);
