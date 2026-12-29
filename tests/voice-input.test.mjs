@@ -1,0 +1,40 @@
+import {test,expect} from "vitest";
+import {VoiceInputGate,thresholdDb,normalizeSensitivity,rmsDb,DEFAULT_MIC_SENSITIVITY} from "../core/voice-input.mjs";
+const samples=(volume)=>Float32Array.from({length:2048},(_,i)=>Math.sin(i*.32)*volume);
+const silence=()=>samples(0);
+test("sensitivity is clamped and higher sensitivity accepts quieter input",()=>{
+  expect(normalizeSensitivity(undefined)).toBe(DEFAULT_MIC_SENSITIVITY);
+  expect(normalizeSensitivity(140)).toBe(100);
+  expect(normalizeSensitivity(-1)).toBe(0);
+  expect(thresholdDb(0)).toBe(-24);
+  expect(thresholdDb(100)).toBe(-60);
+  const quiet=samples(.007);
+  expect(new VoiceInputGate({sensitivity:0}).process(quiet).above).toBe(false);
+  expect(new VoiceInputGate({sensitivity:100}).process(quiet).above).toBe(true);
+});
+test("low-level background is replaced by silence while speech retains its onset and tail",()=>{
+  const gate=new VoiceInputGate();
+  const quiet=samples(.002), loud=samples(.12);
+  expect(gate.process(quiet).samples.every(x=>x===0)).toBe(true);
+  expect(gate.process(quiet).open).toBe(false);
+  const attack=gate.process(loud);
+  expect(attack.open).toBe(true);
+  expect(attack.samples).toEqual(quiet);
+  const tail=gate.process(quiet);
+  expect(tail.samples).toEqual(loud);
+  expect(tail.open).toBe(true);
+  for(let i=0;i<6;i++) gate.process(quiet);
+  const closed=gate.process(quiet);
+  expect(closed.open).toBe(false);
+  expect(closed.samples.every(x=>x===0)).toBe(true);
+});
+test("changing sensitivity clears gate state and does not modify caller samples",()=>{
+  const gate=new VoiceInputGate({sensitivity:100});
+  const quiet=samples(.007);
+  expect(gate.process(quiet).open).toBe(true);
+  gate.setSensitivity(5);
+  expect(gate.process(quiet).open).toBe(false);
+  expect(gate.process(silence()).samples.every(x=>x===0)).toBe(true);
+  expect(rmsDb(silence())).toBe(-100);
+  expect(rmsDb(quiet)).toBeLessThan(-40);
+});

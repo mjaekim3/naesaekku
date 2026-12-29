@@ -1,4 +1,5 @@
 import "./voice.css";
+import { DEFAULT_MIC_SENSITIVITY, normalizeSensitivity, thresholdDb, VoiceInputGate } from "../core/voice-input.mjs";
 import { DEFAULT_VOICE_COMMANDS, VOICE_ACTIONS, buildCommandGrammar, isConfidentCommand } from "../core/voice-commands.mjs";
 
 const api = window.voiceDesktop;
@@ -12,7 +13,13 @@ root.innerHTML = `
       <div class="actions"><button id="install">무료 모델 설치 (87MB)</button><button id="import">모델 ZIP 가져오기</button></div>
       <button id="toggle" class="primary" disabled>마이크 켜기</button>
       <button id="probe">마이크 입력 테스트</button>
-      <div id="live" hidden><label for="level">마이크 입력</label> <meter id="level" min="0" max="1" value="0"></meter><p id="heard" class="small"></p></div>
+      <div class="sensitivity">
+        <div class="heading"><label for="sensitivity">마이크 감도</label><strong id="sensitivity-value">40%</strong></div>
+        <input id="sensitivity" type="range" min="0" max="100" step="5" value="40">
+        <div class="heading small"><span>낮음 · 주변 소리 차단</span><span>높음 · 작은 소리 감지</span></div>
+        <p class="small" id="threshold"></p>
+      </div>
+      <div id="live" hidden><div class="heading"><label for="level">마이크 입력</label><span id="gate-state">대기 중</span></div><meter id="level" min="-60" max="0" value="-60" optimum="0"></meter><p id="input-db" class="small"></p><p id="heard" class="small"></p></div>
       <button id="hide" hidden>창 숨기고 계속 듣기</button>
       <p class="small">음성은 PC에서만 처리되며 녹음·저장·외부 전송하지 않아요. 모델 설치 후 인터넷 연결이 필요 없어요. 창을 닫거나 화면을 잠그면 마이크가 꺼져요.</p>
       <p id="feedback" role="status" aria-live="polite"></p>
@@ -26,13 +33,24 @@ root.innerHTML = `
   </main>`;
 const $ = id => document.getElementById(id);
 let rows = [], modelReady = false, busy = false, active = false, starting = false, dirty = false, probing = false;
-let epoch = 0, model, recognizer, stream, context, source, processor, muted, pendingModel, cancelLoad;
+let epoch = 0, model, recognizer, stream, context, source, processor, muted, pendingModel, cancelLoad, inputGate;
+let sensitivity=DEFAULT_MIC_SENSITIVITY;
+function showSensitivity(value) {
+  sensitivity=normalizeSensitivity(value);
+  $("sensitivity").value=sensitivity;
+  $("sensitivity-value").textContent=sensitivity+"%";
+  const db=thresholdDb(sensitivity);
+  $("threshold").textContent="감지 기준: "+Math.round(db)+" dBFS · 값보다 작은 입력은 무시해요.";
+  $("level").low=Math.max(-60,db); $("level").high=Math.max(-60,db);
+  inputGate?.setSensitivity(sensitivity);
+}
 function feedback(text) { $("feedback").textContent = text; }
 function controls() {
   $("mic-status").textContent = active ? "마이크 ON" : starting ? "준비 중" : "마이크 OFF";
   $("mic-status").classList.toggle("on", active);
   $("model-status").textContent = modelReady ? "한국어 모델 설치 완료 · 오프라인" : "최초 1회 무료 모델 설치가 필요해요.";
   $("install").hidden = modelReady; $("import").hidden = modelReady;
+  $("sensitivity").disabled=busy||!api;
   $("install").disabled = busy || !api; $("import").disabled = busy || !api;
   $("toggle").disabled = !api || busy || (!modelReady && !active && !starting) || (dirty && !active && !starting);
   $("probe").disabled = !api || busy || ((active || starting) && !probing);
@@ -63,11 +81,11 @@ function renderRows() {
   controls();
 }
 function update(state) {
-  rows = state.commands.map(row => ({...row})); modelReady = state.modelReady; dirty=false; renderRows();
+  rows = state.commands.map(row => ({...row})); modelReady = state.modelReady; dirty=false; showSensitivity(state.sensitivity); renderRows();
 }
 async function release() {
   epoch++; active=false; starting=false; probing=false;
-  $("level").value=0; $("heard").textContent="";
+  $("level").value=-60; $("heard").textContent=""; $("input-db").textContent=""; $("gate-state").textContent="대기 중"; inputGate=null;
   cancelLoad?.(); cancelLoad=null;
   if (processor) { processor.onaudioprocess=null; processor.disconnect(); }
   source?.disconnect(); muted?.disconnect();
@@ -114,7 +132,7 @@ async function start(probeOnly = false) {
     }
     stage="마이크 연결";
     feedback("Windows 마이크에 연결하는 중이에요…");
-    const media = await navigator.mediaDevices.getUserMedia({ video:false, audio:{ channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
+    const media = await navigator.mediaDevices.getUserMedia({ video:false, audio:{ channelCount:1, echoCancellation:true, noiseSuppression:true, autoGainControl:false } });
     if (epoch !== token) { media.getTracks().forEach(t => t.stop()); return; }
     stream=media;
     stage="오디오 처리";
@@ -138,15 +156,17 @@ async function start(probeOnly = false) {
     stage="오디오 입력";
     stream.getTracks().forEach(track => track.addEventListener("ended", () => { if (epoch === token) stop("마이크 연결이 끊겼어요."); }));
     source=context.createMediaStreamSource(stream);
-    processor=context.createScriptProcessor(4096,1,1);
+    inputGate=new VoiceInputGate({sampleRate:context.sampleRate,sensitivity});
+    processor=context.createScriptProcessor(2048,1,1);
     muted=context.createGain(); muted.gain.value=0;
     processor.onaudioprocess=event => {
       if (!active || epoch !== token) return;
       try {
-        const samples=event.inputBuffer.getChannelData(0);
-        let sum=0; for (const sample of samples) sum+=sample*sample;
-        $("level").value=Math.min(1,Math.sqrt(sum/samples.length)*5);
-        if (!probeOnly) recognizer.acceptWaveform(event.inputBuffer);
+        const input=inputGate.process(event.inputBuffer.getChannelData(0));
+        $("level").value=Math.max(-60,input.db);
+        $("input-db").textContent="현재 "+Math.round(input.db)+" dBFS / 기준 "+Math.round(input.threshold)+" dBFS";
+        $("gate-state").textContent=input.above?"감지 중":input.open?"입력 유지":"주변 소리 차단";
+        if (!probeOnly) recognizer.acceptWaveformFloat(input.samples,context.sampleRate);
       } catch (error) { stop("오디오 입력 오류: "+(error.message || error)); }
     };
     source.connect(processor); processor.connect(muted); muted.connect(context.destination);
@@ -162,6 +182,8 @@ async function install(imported) {
   catch (error) { feedback("모델 설치 실패: " + error.message); }
   finally { busy=false; controls(); }
 }
+$("sensitivity").oninput=()=>showSensitivity(Number($("sensitivity").value));
+$("sensitivity").onchange=async()=>{ try { await api?.saveSensitivity(sensitivity); } catch { feedback("마이크 감도를 저장하지 못했어요."); } };
 $("install").onclick=()=>install(false); $("import").onclick=()=>install(true);
 $("toggle").onclick=()=>active||starting ? stop() : start(); $("probe").onclick=()=>probing ? stop() : start(true); $("hide").onclick=()=>api.hide();
 $("add").onclick=()=>{ rows.push({phrase:"",action:"wag"}); dirty=true; renderRows(); };

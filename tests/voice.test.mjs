@@ -71,7 +71,7 @@ test("microphone-only probe works without a model and cannot trigger commands", 
     }
     isDestroyed(){return false;} on(){} async loadURL(){} show(){} focus(){} hide(){}
   }
-  const {mkdtemp,rm}=await import("node:fs/promises");
+  const {mkdtemp,rm,readFile}=await import("node:fs/promises");
   const {tmpdir}=await import("node:os");
   const {join}=await import("node:path");
   const dir=await mkdtemp(join(tmpdir(),"voice-probe-"));
@@ -83,7 +83,12 @@ test("microphone-only probe works without a model and cannot trigger commands", 
     const invoke=(name,value)=>handlers.get("voice:"+name)(event,value);
     const allowed=()=>new Promise(resolve=>requestPermission(sender,"media",resolve,{isMainFrame:true,mediaTypes:["audio"]}));
     expect(await allowed()).toBe(false);
+    expect(await invoke("status")).toMatchObject({sensitivity:40});
     expect(await invoke("probe")).toMatchObject({enabled:true,modelReady:false});
+    expect(await invoke("save-sensitivity",25)).toBe(25);
+    expect(await invoke("status")).toMatchObject({sensitivity:25});
+    expect(JSON.parse(await readFile(join(dir,"voice-preferences.json"),"utf8"))).toEqual({sensitivity:25});
+    await expect(invoke("save-sensitivity","bad")).rejects.toThrow();
     expect(await allowed()).toBe(true);
     expect(await invoke("transcript","산책 갈까")).toBe(null);
     expect(actions).toEqual([]);

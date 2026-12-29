@@ -3,6 +3,7 @@ import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { DEFAULT_VOICE_COMMANDS, validateCommands, VoiceCommandGate } from "../core/voice-commands.mjs";
+import { DEFAULT_MIC_SENSITIVITY, normalizeSensitivity } from "../core/voice-input.mjs";
 import { MODEL_FILE } from "./voice-model.mjs";
 
 export const VOICE_PAGE = "app://voice/voice.html";
@@ -17,6 +18,9 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
   const { BrowserWindow, ipcMain, session, dialog } = electron;
   const settingsPath = join(dir, "voice-commands.json");
   const modelPath = join(dir, MODEL_FILE);
+  const preferencesPath = join(dir, "voice-preferences.json");
+  let sensitivity=DEFAULT_MIC_SENSITIVITY;
+  try { sensitivity=normalizeSensitivity(JSON.parse(await readFile(preferencesPath,"utf8")).sensitivity); } catch {}
   const modelReady = () => access(modelPath).then(() => true, () => false);
   let commands = DEFAULT_VOICE_COMMANDS;
   try { commands = validateCommands(JSON.parse(await readFile(settingsPath, "utf8"))); } catch {}
@@ -61,7 +65,7 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     onChanged();
   }
   async function status() {
-    return { commands: gate.commands, modelReady: await modelReady(), enabled: enabled(), installing };
+    return { commands: gate.commands, modelReady: await modelReady(), enabled: enabled(), installing, sensitivity };
   }
   async function install(zip) {
     if (closing || installing || enabled()) throw Error("마이크를 먼저 끄고 다시 시도해 주세요.");
@@ -108,6 +112,18 @@ export async function createVoice({ electron, dir, root, onAction, onChanged }) 
     writes = operation;
     await operation;
     return status();
+  });
+  handler("save-sensitivity", async value => {
+    if (typeof value!=="number" || !Number.isFinite(value)) throw Error("잘못된 마이크 감도입니다.");
+    const next=normalizeSensitivity(value);
+    const operation=writes.catch(()=>{}).then(async()=>{
+      await writeFile(preferencesPath+".tmp",JSON.stringify({sensitivity:next}),"utf8");
+      await rename(preferencesPath+".tmp",preferencesPath);
+      sensitivity=next;
+    });
+    writes=operation;
+    await operation;
+    return sensitivity;
   });
   handler("enable", async () => {
     const token = generation;
