@@ -1,6 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
+rem Keep the existing isolated profile so its saved pets are not lost.
 set "ONGI_DATA_DIR=%LOCALAPPDATA%\Naesaekku-Cloudflare-Test"
 set "OPENAI_API_KEY="
 set "ELECTRON_RUN_AS_NODE="

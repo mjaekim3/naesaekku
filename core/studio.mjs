@@ -1,4 +1,3 @@
-import { cloudflareRenderer, cfModel, cloudflareError } from "./cloudflare.mjs";
 import { reviewSheet } from "./sheet-review.mjs";
 import {
   readFile,
@@ -361,7 +360,7 @@ export class Studio {
     )
       throw new Error("이름, 특징과 생성 옵션을 확인해주세요.");
     if (r.consent !== true)
-      throw new Error(r.provider === "cloudflare" ? "Cloudflare 전송 동의가 필요해요." : "선택한 사진을 OpenAI로 전송하는 데 동의해주세요.");
+      throw new Error("선택한 사진을 OpenAI로 전송하는 데 동의해주세요.");
     if (
       !Array.isArray(r.photoIds) ||
       r.photoIds.length > 5 ||
@@ -444,12 +443,12 @@ export class Studio {
   }
   async start(r) {
     const { sessionKey, cloudflare, provider, ...input } = r || {};
-    const cf = provider === "cloudflare";
-    if ((provider && !cf && provider !== "openai") || (cloudflare && !cf))
-      throw Error("생성 서비스를 다시 선택해주세요.");
-    if (cf && !["portrait","correct","animate"].includes(input.phase))
-      throw Error("지원하지 않는 Cloudflare 요청입니다.");
-    const render = cf ? cloudflareRenderer(cloudflare) : this.render;
+    // Reject stale Cloudflare clients before acquiring a key or reserving quota.
+    if ((provider && provider !== "openai") || cloudflare !== undefined)
+      throw Error("지원이 종료된 생성 서비스입니다. ChatGPT에서 직접 만들어 가져와 주세요.");
+    if (input.baseId && this.data.artworks.some(a => a.id === input.baseId && a.provider === "cloudflare"))
+      throw Error("이전 생성 그림은 보관함에서 저장해 ChatGPT에서 직접 사용해주세요.");
+    const render = this.render;
     r = input;
     // Reconstruct the request from the approved artwork. Never resend the
     // photograph or trust a renderer-supplied list of extra references.
@@ -457,8 +456,6 @@ export class Studio {
       const master = this.data.artworks.find(a => a.id === r.baseId && !a.deletedAt);
       if (!master?.portrait || master.source !== "generated")
         throw Error("클라우드에서 만든 기준 그림을 선택해주세요.");
-      if ((master.provider === "cloudflare") !== cf)
-        throw Error("기준 그림을 만든 서비스로 전환해주세요.");
       r = {
         phase: r.phase, mode: r.phase === "animate" ? "motion" : "refine",
         consent: r.consent, baseId: master.id, photoIds: [],
@@ -470,7 +467,6 @@ export class Studio {
         throw Error("사진 한 장을 선택해주세요.");
       r = { ...r, baseId: null, mode: "generate", style: "storybook", quality: "high" };
     }
-    if (cf) r.provider = "cloudflare";
     this.validate(r);
     if (this.active)
       throw new Error(
@@ -478,14 +474,14 @@ export class Studio {
       );
     this.active = "starting";
     try {
-      const apiKey = cf ? null : typeof sessionKey === "string" && sessionKey.length >= 12 && sessionKey.length <= 512
+      const apiKey = typeof sessionKey === "string" && sessionKey.length >= 12 && sessionKey.length <= 512
         ? sessionKey : await this.getKey();
-      if (!cf && !apiKey) throw new Error("설정에서 OpenAI API 키를 연결해주세요.");
+      if (!apiKey) throw new Error("설정에서 OpenAI API 키를 연결해주세요.");
       const today = new Date().toISOString().slice(0, 10);
       this.data.attempts = this.data.attempts.filter((t) =>
         t.startsWith(today),
       );
-      const requests = cf && r.mode === "motion" ? 16 : r.mode === "pet" ? 2 : 1;
+      const requests = r.mode === "pet" ? 2 : 1;
       if (this.data.attempts.length + requests > 20)
         throw new Error("오늘의 생성 한도 20회에 도달했습니다.");
       this.data.attempts.push(...Array(requests).fill(new Date().toISOString()));
@@ -553,7 +549,7 @@ export class Studio {
           mode: r.mode,
           parentId: r.baseId || null,
           usage: result.usage || null,
-          model: r.provider === "cloudflare" ? cfModel(false) : IMAGE_MODEL,
+          model: IMAGE_MODEL,
           provider: r.provider || "openai",
         },
         "artworks",
@@ -563,7 +559,7 @@ export class Studio {
       j.status = "complete";
     } catch (e) {
       j.status = j.controller.signal.aborted ? "canceled" : "error";
-      j.error = r.provider === "cloudflare" ? cloudflareError(e) : publicError(e);
+      j.error = publicError(e);
     } finally {
       if (this.active === j.id) this.active = null;
       j.finishedAt = Date.now();
@@ -613,7 +609,7 @@ export class Studio {
       companion,
       motion: true,
       onProgress: (n) => {
-        j.stage = `${r.provider === "cloudflare" ? "Cloudflare" : "로컬"} 동작 생성 중 · ${n}/16 프레임`;
+        j.stage = `${source === "local" ? "로컬" : "클라우드"} 동작 생성 중 · ${n}/16 프레임`;
       },
       quality: r.quality,
       apiKey,
@@ -635,7 +631,7 @@ export class Studio {
       hasMotion: true,
       parentId: master.id,
       ...(companion ? { sheetFormat: "companion-v1" } : {}),
-      ...(source === "generated" ? { model: r.provider === "cloudflare" ? cfModel(true) : IMAGE_MODEL, provider: r.provider || "openai", usage: result.usage || null } : {}),
+      ...(source === "generated" ? { model: IMAGE_MODEL, provider: r.provider || "openai", usage: result.usage || null } : {}),
       style: r.style,
       createdAt: new Date().toISOString(),
       thumbnail: master.thumbnail,

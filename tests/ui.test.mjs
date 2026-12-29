@@ -28,7 +28,10 @@ test("empty studio explains photo workflow and never pretends an image is genera
   expect(html).toContain("우리 아이 소개");
   expect(html).toContain("클라우드 · 유료");
   expect(html).toContain("이 PC에서 생성");
-  expect(html).toContain('type="password"');
+  expect(html).toContain("ChatGPT에서 직접 만들기 · API 키 없이");
+  expect(html.indexOf("동작 시트 가져오기")).toBeLessThan(html.indexOf("선택 사항 · 이 PC 또는 유료 API에서 생성"));
+  expect(html).not.toContain("Cloudflare");
+  expect(html).not.toContain("Workers AI 토큰");
   for (const removed of [
     "로컬 AI",
     "사진 추가",
